@@ -14,8 +14,12 @@ target/
 # Local inventories & planning docs (untracked)
 docs/plans/
 *.local.nix
+*.inventory.nix
 boxes.local.nix
 graphify-out/
+.env
+.env.*
+!.env.example
 
 # Private keys and secret artifacts (never commit test secrets or keys to tool repo)
 *.key
