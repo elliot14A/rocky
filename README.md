@@ -12,7 +12,7 @@ Rocky manages fleets of NixOS servers across bare-metal and cloud VPS providers 
 - **Compile-time placement**: Resolves internal service discovery and networking at Nix build time. Co-located services resolve to `127.0.0.1`, and remote services resolve over private Tailscale WireGuard addresses.
 - **Kernel Layer 4 load balancing**: Service replicas are balanced directly in the Linux kernel on the destination host using `nftables` DNAT. Ingress proxies like Caddy connect directly to base ports with zero Layer 7 proxy overhead.
 - **Zero-trust machine inception**: Uses Disko and `nixos-anywhere` to wipe blank VPS instances, inject local Ed25519 host SSH keys, and install NixOS over SSH.
-- **Cryptographic secret scoping**: Derives Agenix recipient keys so each host only gets decryption keys for the secrets its assigned services need. Secrets remain encrypted at rest and in RAM on target hosts.
+- **Cryptographic secret scoping**: Derives Agenix recipient keys so each host only gets decryption keys for the secrets its assigned services need. Secrets remain encrypted at rest and are decrypted into root-owned tmpfs at `/run/agenix/` on target hosts.
 - **Dual workload support**: Runs native NixOS systemd services and sandboxed Podman OCI containers interchangeably.
 - **Atomic deployment and rollback**: Builds host system closures and activates them with deploy-rs, automatically rolling back to the previous generation if activation fails.
 
