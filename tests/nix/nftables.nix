@@ -51,6 +51,7 @@ let
 
   multiContent = multiResult.tables."rocky_lb_multi-svc".content;
   assertPreroutingChain = lib.hasInfix "chain prerouting" multiContent;
+  assertPreroutingScoped = lib.hasInfix ''iifname "tailscale0" tcp dport 3000 redirect'' multiContent;
   assertOutputChain = lib.hasInfix "chain output" multiContent;
   assertNumgenMod3 = lib.hasInfix "numgen inc mod 3" multiContent;
   assertReplicaMap = lib.hasInfix "0 : 3000, 1 : 3001, 2 : 3002" multiContent;
@@ -81,6 +82,7 @@ assert assertMultiEnabled;
 assert assertMultiHasTable;
 assert assertMultiFamily;
 assert assertPreroutingChain;
+assert assertPreroutingScoped;
 assert assertOutputChain;
 assert assertNumgenMod3;
 assert assertReplicaMap;

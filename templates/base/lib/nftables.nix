@@ -40,7 +40,7 @@ in
         tableContent = ''
           chain prerouting {
             type nat hook prerouting priority dstnat; policy accept;
-            ${rule}
+            iifname "tailscale0" ${rule}
           }
 
           chain output {
