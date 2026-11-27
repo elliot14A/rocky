@@ -27,6 +27,24 @@ in
     trustedInterfaces = [ "tailscale0" ];
   };
 
+  networking.nftables = {
+    enable = true;
+    tables.rocky_imds_block = {
+      family = "ip";
+      content = ''
+        chain output {
+          type filter hook output priority filter; policy accept;
+          ip daddr 169.254.169.254 meta skuid != 0 counter drop
+        }
+
+        chain forward {
+          type filter hook forward priority filter; policy accept;
+          ip daddr 169.254.169.254 counter drop
+        }
+      '';
+    };
+  };
+
   assertions = [
     {
       assertion = allowPublicPorts || isIngressHost || violatingPorts == [ ];
