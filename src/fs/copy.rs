@@ -7,6 +7,9 @@ use super::dir::ensure_dir;
 use crate::error::{CopySnafu, InsecurePathSnafu, IoSnafu, Result};
 
 pub fn copy_file(src: &Path, dst: &Path) -> Result<()> {
+    if let Some(parent) = dst.parent() {
+        super::dir::ensure_no_symlink_ancestors(parent)?;
+    }
     if std::fs::symlink_metadata(dst)
         .map(|m| m.is_symlink())
         .unwrap_or(false)
