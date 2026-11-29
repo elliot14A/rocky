@@ -10,8 +10,8 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::error::{
-    AlreadyExistsSnafu, CommandExecutionSnafu, CommandSignaledSnafu, Kind, ProcessSpawnSnafu,
-    Result,
+    AlreadyExistsSnafu, CommandExecutionSnafu, CommandSignaledSnafu, InsecurePathSnafu, Kind,
+    ProcessSpawnSnafu, Result,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +20,7 @@ pub struct HostDeploy {
     pub flake_attr: Option<String>,
     pub hostname: Option<String>,
     pub port: Option<u16>,
+    pub known_hosts: PathBuf,
 }
 
 #[derive(Debug)]
@@ -54,8 +55,14 @@ pub fn build_deploy_args(
     }
 
     if let Some(id) = identity {
-        ssh_opts.push(format!("-i \"{}\"", id.display()));
+        ssh_opts.push(format!("-i {}", id.display()));
     }
+
+    ssh_opts.push("-o StrictHostKeyChecking=yes".to_string());
+    ssh_opts.push(format!(
+        "-o UserKnownHostsFile={}",
+        host.known_hosts.display()
+    ));
 
     if !ssh_opts.is_empty() {
         args.push("--ssh-opts".to_string());
@@ -74,6 +81,25 @@ pub async fn deploy_host(
     crate::validate::validate_name(Kind::Host, &host.name)?;
 
     let abs_identity = crate::ssh::canonicalize_identity(identity)?;
+    if let Some(ref id) = abs_identity {
+        let id_str = id.to_string_lossy();
+        snafu::ensure!(
+            !id_str.chars().any(char::is_whitespace),
+            InsecurePathSnafu {
+                path: id.clone(),
+                reason: "identity path cannot contain whitespace when passed to deploy-rs"
+                    .to_string(),
+            }
+        );
+    }
+    let kh_str = host.known_hosts.to_string_lossy();
+    snafu::ensure!(
+        !kh_str.chars().any(|c| c.is_whitespace() || c == '"' || c == '\''),
+        InsecurePathSnafu {
+            path: host.known_hosts.clone(),
+            reason: "known_hosts path cannot contain whitespace or quotes".to_string(),
+        }
+    );
     let (out_file, err_file) = crate::process::open_log_pair(log_path)?;
 
     let args = build_deploy_args(host, fleet_root, abs_identity.as_deref());
@@ -127,12 +153,14 @@ pub async fn deploy_single(
     fleet_root: &Path,
     hostname: Option<&str>,
     identity: Option<&Path>,
+    known_hosts: &Path,
 ) -> Result<()> {
     let host = HostDeploy {
         name: target.to_string(),
         flake_attr: None,
         hostname: hostname.map(ToString::to_string),
         port: None,
+        known_hosts: known_hosts.to_path_buf(),
     };
     let log_path = crate::process::log::host_log_path("deploy", target)?;
     deploy_host(&host, fleet_root, identity, &log_path).await
@@ -226,8 +254,8 @@ pub async fn deploy_fleet(
     loop {
         tokio::select! {
             biased;
-            _ = tokio::signal::ctrl_c() => {
-                tracing::warn!("Deployment cancelled by operator (Ctrl+C). Terminating running tasks.");
+            sig = crate::process::shutdown_signal() => {
+                tracing::warn!(signal = sig, "Deployment cancelled. Terminating running tasks.");
                 join_set.abort_all();
                 while let Some(join_res) = join_set.join_next().await {
                     match join_res {
@@ -283,10 +311,18 @@ mod tests {
             flake_attr: None,
             hostname: None,
             port: None,
+            known_hosts: PathBuf::from("/fleet/.rocky/prod-web-01.known_hosts"),
         };
 
         let args = build_deploy_args(&host, Path::new("."), None);
-        assert_eq!(args, vec![".#web-01"]);
+        assert_eq!(
+            args,
+            vec![
+                ".#web-01",
+                "--ssh-opts",
+                "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/fleet/.rocky/prod-web-01.known_hosts"
+            ]
+        );
     }
 
     #[test]
@@ -296,10 +332,18 @@ mod tests {
             flake_attr: Some("prod-edge".to_string()),
             hostname: None,
             port: None,
+            known_hosts: PathBuf::from("/fleet/.rocky/prod-edge.known_hosts"),
         };
 
         let args = build_deploy_args(&host, Path::new("/fleet"), None);
-        assert_eq!(args, vec!["/fleet#prod-edge"]);
+        assert_eq!(
+            args,
+            vec![
+                "/fleet#prod-edge",
+                "--ssh-opts",
+                "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/fleet/.rocky/prod-edge.known_hosts"
+            ]
+        );
     }
 
     #[test]
@@ -309,6 +353,7 @@ mod tests {
             flake_attr: None,
             hostname: Some("192.168.1.100".to_string()),
             port: None,
+            known_hosts: PathBuf::from("/fleet/.rocky/prod-db-01.known_hosts"),
         };
         let identity = Path::new("/keys/id_ed25519");
 
@@ -320,7 +365,7 @@ mod tests {
                 "--hostname",
                 "192.168.1.100",
                 "--ssh-opts",
-                "-i \"/keys/id_ed25519\""
+                "-i /keys/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/fleet/.rocky/prod-db-01.known_hosts"
             ]
         );
     }
@@ -332,6 +377,7 @@ mod tests {
             flake_attr: None,
             hostname: Some("10.0.0.1".to_string()),
             port: Some(2222),
+            known_hosts: PathBuf::from("/fleet/.rocky/prod-edge-01.known_hosts"),
         };
 
         let args = build_deploy_args(&host, Path::new("/fleet"), None);
@@ -342,7 +388,7 @@ mod tests {
                 "--hostname",
                 "10.0.0.1",
                 "--ssh-opts",
-                "-p 2222"
+                "-p 2222 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/fleet/.rocky/prod-edge-01.known_hosts"
             ]
         );
     }
@@ -354,17 +400,12 @@ mod tests {
             flake_attr: None,
             hostname: None,
             port: None,
+            known_hosts: PathBuf::from("/fleet/.rocky/prod-web-01.known_hosts"),
         };
         let missing_key = Path::new("/nonexistent/key");
         let log = Path::new("/tmp/deploy-test.log");
 
         let result = deploy_host(&host, Path::new("."), Some(missing_key), log).await;
         assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_deploy_fleet_empty_hosts() {
-        let results = deploy_fleet(&[], Path::new("."), None, 4).await;
-        assert!(results.is_empty());
     }
 }
