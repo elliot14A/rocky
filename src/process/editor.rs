@@ -101,11 +101,12 @@ pub async fn run_editor(path: &Path, kind: Kind) -> Result<bool> {
         res = child_future => {
             res.context(ProcessSpawnSnafu { command: editor.program.clone() })?
         }
-        _ = tokio::signal::ctrl_c() => {
+        sig = crate::process::shutdown_signal() => {
+            let status = if sig == "SIGTERM" { 143 } else { 130 };
             return Err(RockyError::CommandExecution {
                 command: format!("{} {}", editor.display, path.display()),
-                status: 130,
-                stderr: "Edit cancelled by user (SIGINT)".to_string(),
+                status,
+                stderr: format!("Edit cancelled by user ({sig})"),
                 log_path: None,
             });
         }
