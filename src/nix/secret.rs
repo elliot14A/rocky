@@ -1,9 +1,10 @@
 use std::path::Path;
 
-use rnix::ast::HasEntry;
-use snafu::OptionExt;
+use rnix::ast::{self, HasEntry};
+use rowan::ast::AstNode;
+use snafu::{ensure, OptionExt};
 
-use crate::error::{AlreadyExistsSnafu, Kind, NixParseSnafu, Result};
+use crate::error::{AlreadyExistsSnafu, Kind, NixParseSnafu, NotFoundSnafu, Result};
 use crate::nix::ast::{attr_to_name, parse_root_attr_set};
 use crate::validate::validate_name;
 
@@ -109,6 +110,88 @@ pub fn list_declared_secrets(secrets_nix_content: &str) -> Result<Vec<String>> {
     }
 
     Ok(names)
+}
+
+pub fn extract_secrets_service_refs(secrets_nix_content: &str, path: &Path) -> Result<Vec<String>> {
+    let parse = rnix::Root::parse(secrets_nix_content);
+    if !parse.errors().is_empty() {
+        return NixParseSnafu {
+            path: path.to_path_buf(),
+            reason: format!("syntax errors: {:?}", parse.errors()),
+        }
+        .fail();
+    }
+
+    let mut services = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for node in parse.syntax().descendants() {
+        let Some(apply) = ast::Apply::cast(node) else {
+            continue;
+        };
+        let Some(lambda) = apply.lambda() else {
+            continue;
+        };
+        let is_recipients_for = match lambda {
+            ast::Expr::Ident(ident) => ident.to_string().trim() == "recipientsFor",
+            ast::Expr::Select(sel) => sel
+                .attrpath()
+                .and_then(|ap| ap.attrs().last())
+                .and_then(|a| attr_to_name(&a))
+                .is_some_and(|n| n == "recipientsFor"),
+            _ => false,
+        };
+        if !is_recipients_for {
+            continue;
+        }
+
+        if let Some(ast::Expr::List(list)) = apply.argument() {
+            for item in list.items() {
+                if let ast::Expr::Str(s) = item {
+                    let raw = s.to_string();
+                    let clean = raw.trim().trim_matches('"').trim();
+                    if !clean.is_empty() && seen.insert(clean.to_string()) {
+                        services.push(clean.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(services)
+}
+
+pub fn validate_secrets_services(fleet_root: &Path, secrets_nix_path: &Path) -> Result<()> {
+    let content = crate::fs::read_file(secrets_nix_path)?;
+    let services = extract_secrets_service_refs(&content, secrets_nix_path)?;
+    if services.is_empty() {
+        return Ok(());
+    }
+
+    let services_dir = fleet_root.join("services");
+    ensure!(
+        services_dir.is_dir(),
+        NotFoundSnafu {
+            kind: Kind::Service,
+            name: "services".to_string(),
+            path: services_dir,
+        }
+    );
+
+    for svc in services {
+        validate_name(Kind::Service, &svc)?;
+        let svc_path = services_dir.join(format!("{svc}.nix"));
+        ensure!(
+            svc_path.is_file(),
+            NotFoundSnafu {
+                kind: Kind::Service,
+                name: svc,
+                path: svc_path,
+            }
+        );
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -226,5 +309,41 @@ in
 "#;
         let secrets = list_declared_secrets(content).unwrap();
         assert_eq!(secrets, vec!["jwt.age".to_string(), "db.age".to_string()]);
+    }
+
+    #[test]
+    fn test_validate_secrets_services_catches_missing_service_module() {
+        let dir = tempfile::tempdir().unwrap();
+        let fleet_root = dir.path();
+        std::fs::create_dir_all(fleet_root.join("services")).unwrap();
+        std::fs::write(fleet_root.join("services/postgres.nix"), "{ }\n").unwrap();
+
+        let secrets_nix = fleet_root.join("secrets.nix");
+        std::fs::write(
+            &secrets_nix,
+            r#"{
+  "db.age".publicKeys = recipientsFor [ "postgres" ];
+}
+"#,
+        )
+        .unwrap();
+        assert!(validate_secrets_services(fleet_root, &secrets_nix).is_ok());
+
+        std::fs::write(
+            &secrets_nix,
+            r#"{
+  "db.age".publicKeys = recipientsFor [ "postgre" ];
+}
+"#,
+        )
+        .unwrap();
+        let err = validate_secrets_services(fleet_root, &secrets_nix);
+        assert!(matches!(
+            err,
+            Err(RockyError::NotFound {
+                kind: Kind::Service,
+                ..
+            })
+        ));
     }
 }
