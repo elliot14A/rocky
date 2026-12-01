@@ -5,6 +5,28 @@ use crate::error::{Kind, NotFoundSnafu, Result};
 use crate::process;
 
 pub async fn eval(expr: &str) -> Result<String> {
+    eval_with_args(expr, &[]).await
+}
+
+pub async fn eval_with_args(expr: &str, arg_strs: &[(&str, &str)]) -> Result<String> {
+    if !arg_strs.is_empty() {
+        let mut inst_args: Vec<&str> = vec![
+            "--eval",
+            "--json",
+            "--strict",
+            "--extra-experimental-features",
+            "nix-command flakes",
+        ];
+        for &(name, value) in arg_strs {
+            inst_args.push("--argstr");
+            inst_args.push(name);
+            inst_args.push(value);
+        }
+        inst_args.push("--expr");
+        inst_args.push(expr);
+        return process::exec("nix-instantiate", inst_args, None).await;
+    }
+
     process::exec(
         "nix",
         ["eval", "--offline", "--json", "--impure", "--expr", expr],
@@ -15,12 +37,10 @@ pub async fn eval(expr: &str) -> Result<String> {
 
 pub async fn eval_default_provider(fleet_path: &Path) -> Result<String> {
     let abs_path = std::fs::canonicalize(fleet_path).unwrap_or_else(|_| fleet_path.to_path_buf());
-    let expr = format!(
-        "let flake = (builtins.getFlake (toString \"{}\")); in if flake ? config.defaultProvider && builtins.isString flake.config.defaultProvider && flake.config.defaultProvider != \"\" then flake.config.defaultProvider else null",
-        abs_path.display()
-    );
+    let abs_str = abs_path.to_string_lossy();
+    let expr = "{ fleetPath }: let flake = (builtins.getFlake (toString fleetPath)); in if flake ? config.defaultProvider && builtins.isString flake.config.defaultProvider && flake.config.defaultProvider != \"\" then flake.config.defaultProvider else null";
 
-    let raw = eval(&expr).await?;
+    let raw = eval_with_args(expr, &[("fleetPath", &abs_str)]).await?;
     let trimmed = raw.trim().trim_matches('"').trim();
     ensure!(
         trimmed != "null" && !trimmed.is_empty(),
@@ -125,5 +145,25 @@ mod tests {
             }
             other => panic!("expected NotFound Provider, got {:?}", other),
         }
+    }
+
+    #[tokio::test]
+    async fn test_eval_default_provider_rejects_nix_injection_in_path() {
+        let dir = tempdir().unwrap();
+        let evil_dir = dir.path().join("evil\"${builtins.abort \"pwn\"}");
+        std::fs::create_dir_all(&evil_dir).unwrap();
+        let flake_content = r#"{
+  description = "test";
+  outputs = inputs: {
+    config = {
+      defaultProvider = "hetzner";
+    };
+  };
+}
+"#;
+        std::fs::write(evil_dir.join("flake.nix"), flake_content).unwrap();
+
+        let res = eval_default_provider(&evil_dir).await;
+        assert_eq!(res.unwrap(), "hetzner");
     }
 }
