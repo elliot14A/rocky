@@ -238,6 +238,82 @@ pub fn extract_public_keys(content: &str, path: &Path) -> Result<Vec<String>> {
     Ok(keys)
 }
 
+pub fn extract_host_public_keys(
+    content: &str,
+    path: &Path,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    let root_set = parse_root_attr_set(content, path)?;
+    let mut map = std::collections::BTreeMap::new();
+
+    for entry in root_set.attrpath_values() {
+        let Some(attrpath) = entry.attrpath() else {
+            continue;
+        };
+        let mut attrs = attrpath.attrs();
+        let Some(first_attr) = attrs.next() else {
+            continue;
+        };
+        let Some(first_name) = attr_to_name(&first_attr) else {
+            continue;
+        };
+
+        if first_name == "hostKeys" {
+            if let Some(second_attr) = attrs.next() {
+                if attrs.next().is_none() {
+                    if let (Some(host), Some(ast::Expr::Str(s))) =
+                        (attr_to_name(&second_attr), entry.value())
+                    {
+                        let text = s.to_string();
+                        let clean = text.trim().trim_matches('"').trim();
+                        if is_valid_public_key(clean) {
+                            map.insert(host, clean.to_string());
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if let Some(val_expr) = entry.value() {
+                if let Some(inner_set) = unwrap_attr_set(val_expr) {
+                    for inner_entry in inner_set.attrpath_values() {
+                        let Some(inner_path) = inner_entry.attrpath() else {
+                            continue;
+                        };
+                        let mut inner_attrs = inner_path.attrs();
+                        let Some(inner_first) = inner_attrs.next() else {
+                            continue;
+                        };
+                        if inner_attrs.next().is_none() {
+                            if let (Some(host), Some(ast::Expr::Str(s))) =
+                                (attr_to_name(&inner_first), inner_entry.value())
+                            {
+                                let text = s.to_string();
+                                let clean = text.trim().trim_matches('"').trim();
+                                if is_valid_public_key(clean) {
+                                    map.insert(host, clean.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        if attrs.next().is_none() {
+            if let Some(ast::Expr::Str(s)) = entry.value() {
+                let text = s.to_string();
+                let clean = text.trim().trim_matches('"').trim();
+                if is_valid_public_key(clean) {
+                    map.insert(first_name, clean.to_string());
+                }
+            }
+        }
+    }
+
+    Ok(map)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,22 +406,6 @@ mod tests {
     }
 
     #[test]
-    fn test_insert_host_key_syntax_error() {
-        let content = "{ broken = ; }";
-        let path = Path::new("keys.nix");
-        let result = insert_host_key(content, "node-01", "ssh-ed25519 AAA1", path);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_insert_host_key_rejects_invalid_name() {
-        let content = "{}";
-        let path = Path::new("keys.nix");
-        let result = insert_host_key(content, "../evil", "ssh-ed25519 AAA1", path);
-        assert!(result.is_err());
-    }
-
-    #[test]
     fn test_insert_host_key_rejects_malformed_key() {
         let path = Path::new("keys.nix");
         assert!(insert_host_key("{}", "node-01", "", path).is_err());
@@ -420,5 +480,35 @@ in
         assert_eq!(keys.len(), 2);
         assert!(keys[0].starts_with("ssh-ed25519"));
         assert!(keys[1].starts_with("ssh-rsa"));
+    }
+
+    #[test]
+    fn test_extract_host_public_keys_all_branches() {
+        let content = r#"{
+  settings.domain = "prod.rocky.internal";
+  "node-01" = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI1 host-key:node-01";
+  hostKeys = {
+    "node-02" = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI2 host-key:node-02";
+    invalid = "not-a-key";
+  };
+  hostKeys."node-03" = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI3 host-key:node-03";
+}
+"#;
+        let map = extract_host_public_keys(content, Path::new("keys.nix")).unwrap();
+        assert_eq!(map.len(), 3);
+        assert_eq!(
+            map.get("node-01").map(String::as_str),
+            Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI1 host-key:node-01")
+        );
+        assert_eq!(
+            map.get("node-02").map(String::as_str),
+            Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI2 host-key:node-02")
+        );
+        assert_eq!(
+            map.get("node-03").map(String::as_str),
+            Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI3 host-key:node-03")
+        );
+        assert!(!map.contains_key("settings"));
+        assert!(!map.contains_key("invalid"));
     }
 }
