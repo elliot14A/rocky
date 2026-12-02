@@ -281,13 +281,14 @@ pub async fn check_workstation_tailscale(
 pub async fn resolve_domain(fleet_root: &Path, env: &str) -> Result<String> {
     crate::validate::validate_name(crate::error::Kind::Environment, env)?;
     let fleet_nix = fleet_root.join("environments").join(env).join("fleet.nix");
-    let expr = format!(
-        "let f = import (toString \"{}\"); in f.settings.domain or \"{}.rocky.internal\"",
-        fleet_nix.display(),
-        env
-    );
+    let fleet_nix_str = fleet_nix.to_string_lossy();
+    let expr = "{ fleetNix, envName }: let f = import (toString fleetNix); in f.settings.domain or \"${envName}.rocky.internal\"";
 
-    let raw = crate::nix::eval(&expr).await?;
+    let raw = crate::nix::eval_with_args(
+        expr,
+        &[("fleetNix", &fleet_nix_str), ("envName", env)],
+    )
+    .await?;
     let trimmed = raw.trim().trim_matches('"').trim();
 
     let domain = if trimmed == "null" || trimmed.is_empty() {
@@ -302,12 +303,10 @@ pub async fn resolve_domain(fleet_root: &Path, env: &str) -> Result<String> {
 pub async fn resolve_login_server(fleet_root: &Path, env: &str) -> Result<String> {
     crate::validate::validate_name(crate::error::Kind::Environment, env)?;
     let fleet_nix = fleet_root.join("environments").join(env).join("fleet.nix");
-    let expr = format!(
-        "let f = import (toString \"{}\"); in f.settings.tailscaleLoginServer or null",
-        fleet_nix.display()
-    );
+    let fleet_nix_str = fleet_nix.to_string_lossy();
+    let expr = "{ fleetNix }: let f = import (toString fleetNix); in f.settings.tailscaleLoginServer or null";
 
-    let raw = crate::nix::eval(&expr).await?;
+    let raw = crate::nix::eval_with_args(expr, &[("fleetNix", &fleet_nix_str)]).await?;
     let trimmed = raw.trim().trim_matches('"').trim();
 
     let server = if trimmed == "null" || trimmed.is_empty() {
@@ -450,12 +449,13 @@ pub async fn get_fleet_mesh_status(fleet_root: &Path, env: &str) -> Result<Fleet
 pub async fn mesh_join(server: &str, authkey: &str, force_reauth: bool) -> Result<()> {
     use std::io::Write;
 
+    let temp_dir = crate::fs::secure_temp_dir();
     let mut temp_key = tempfile::Builder::new()
         .prefix("rocky-key-")
         .suffix(".tmp")
-        .tempfile()
+        .tempfile_in(&temp_dir)
         .context(IoSnafu {
-            path: std::env::temp_dir(),
+            path: temp_dir,
         })?;
 
     #[cfg(unix)]
@@ -585,5 +585,31 @@ mod tests {
             .as_secs() as i64;
         assert_eq!(format_last_seen(Some(now - 2)), "just now");
         assert_eq!(format_last_seen(Some(now - 25)), "25s ago");
+    }
+
+    #[tokio::test]
+    async fn test_resolve_domain_and_login_server_reject_nix_injection_in_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let evil_root = dir.path().join("evil\"${builtins.abort \"pwn\"}");
+        let env_dir = evil_root.join("environments").join("prod");
+        std::fs::create_dir_all(&env_dir).unwrap();
+        std::fs::write(
+            env_dir.join("fleet.nix"),
+            r#"{
+  settings = {
+    domain = "mesh.example.internal";
+    tailscaleLoginServer = "https://hs.example.internal";
+  };
+  hosts = { };
+}
+"#,
+        )
+        .unwrap();
+
+        let domain = resolve_domain(&evil_root, "prod").await.unwrap();
+        assert_eq!(domain, "mesh.example.internal");
+
+        let server = resolve_login_server(&evil_root, "prod").await.unwrap();
+        assert_eq!(server, "https://hs.example.internal");
     }
 }
