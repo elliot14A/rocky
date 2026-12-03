@@ -37,7 +37,11 @@ impl<'a> Drop for MockSecretGuard<'a> {
                     .arg(path)
                     .output();
             }
-            if path.exists() {
+            let safe_parent = path
+                .parent()
+                .map(|p| crate::fs::ensure_no_symlink_ancestors(p).is_ok())
+                .unwrap_or(true);
+            if path.exists() && safe_parent {
                 let _ = std::fs::remove_file(path);
                 tracing::debug!(path = %path.display(), "cleaned up mock secret");
             }
