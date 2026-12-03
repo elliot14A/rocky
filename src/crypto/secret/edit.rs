@@ -30,6 +30,12 @@ pub async fn edit_secret(env_dir: &Path, name: &str, identity: Option<&Path>) ->
     let file_name = format!("{clean_name}.age");
 
     let secrets_dir = nix::resolve_secrets_dir(env_dir);
+    let secrets_nix = secrets_dir.join("secrets.nix");
+    if secrets_nix.is_file() {
+        if let Some(fleet_root) = env_dir.parent().and_then(|p| p.parent()) {
+            nix::validate_secrets_services(fleet_root, &secrets_nix)?;
+        }
+    }
 
     let secret_path = secrets_dir.join(&file_name);
     ensure!(
@@ -49,11 +55,12 @@ pub async fn edit_secret(env_dir: &Path, name: &str, identity: Option<&Path>) ->
     })?;
     let was_key_value = detect_secret_format(&original_content) == SecretFormat::KeyValue;
 
+    let temp_dir = fs::secure_temp_dir();
     let mut temp_file = tempfile::Builder::new()
         .prefix("rocky-secret-")
-        .tempfile()
+        .tempfile_in(&temp_dir)
         .context(IoSnafu {
-            path: env_dir.to_path_buf(),
+            path: temp_dir,
         })?;
 
     temp_file
@@ -90,11 +97,12 @@ pub async fn edit_secret(env_dir: &Path, name: &str, identity: Option<&Path>) ->
             res = child_future => {
                 res.context(ProcessSpawnSnafu { command: editor.program.clone() })?
             }
-            _ = tokio::signal::ctrl_c() => {
+            sig = crate::process::shutdown_signal() => {
+                let status = if sig == "SIGTERM" { 143 } else { 130 };
                 return Err(RockyError::CommandExecution {
                     command: format!("{} {}", editor.display, temp_path.display()),
-                    status: 130,
-                    stderr: "Secret edit cancelled by user (SIGINT)".to_string(),
+                    status,
+                    stderr: format!("Secret edit cancelled by user ({sig})"),
                     log_path: None,
                 });
             }
