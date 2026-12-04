@@ -47,6 +47,16 @@ fn test_nix_nftables_load_balancer() {
 }
 
 #[test]
+fn test_nix_firewall_imds_block() {
+    eval_nix_test("tests/nix/firewall.nix");
+}
+
+#[test]
+fn test_nix_disko_swap_encryption_assertion() {
+    eval_nix_test("tests/nix/disko.nix");
+}
+
+#[test]
 fn test_nix_mesh_syntax_evaluates() {
     let full_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/nix/mesh.nix");
     let output = Command::new("nix-instantiate")
