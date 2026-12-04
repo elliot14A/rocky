@@ -340,66 +340,6 @@ in
     }
 }
 
-#[test]
-fn test_secret_new_comma_separated_services_parsing() {
-    use clap::Parser;
-    use rocky::commands::{Cli, Command};
-
-    let cli = Cli::try_parse_from([
-        "rocky",
-        "secret",
-        "new",
-        "jwt",
-        "-s",
-        "postgrest,storage,gotrue,studio",
-    ])
-    .unwrap();
-
-    match cli.command {
-        Command::Secret(rocky::commands::secret::SecretArgs {
-            command: rocky::commands::secret::SecretCommand::New(args),
-        }) => {
-            assert_eq!(
-                args.service,
-                vec!["postgrest", "storage", "gotrue", "studio"]
-            );
-        }
-        _ => panic!("unexpected command parsed"),
-    }
-}
-
-#[test]
-fn test_secret_new_mixed_and_long_form_services_parsing() {
-    use clap::Parser;
-    use rocky::commands::{Cli, Command};
-
-    let cli = Cli::try_parse_from([
-        "rocky",
-        "secret",
-        "new",
-        "jwt",
-        "-s",
-        "postgrest,storage",
-        "--service",
-        "gotrue",
-        "-s",
-        "studio",
-    ])
-    .unwrap();
-
-    match cli.command {
-        Command::Secret(rocky::commands::secret::SecretArgs {
-            command: rocky::commands::secret::SecretCommand::New(args),
-        }) => {
-            assert_eq!(
-                args.service,
-                vec!["postgrest", "storage", "gotrue", "studio"]
-            );
-        }
-        _ => panic!("unexpected command parsed"),
-    }
-}
-
 #[tokio::test]
 async fn test_secret_new_comma_separated_services_end_to_end() {
     use clap::Parser;
@@ -508,4 +448,73 @@ async fn test_secret_list_success() {
     )
     .await;
     assert!(res_filtered.is_ok());
+}
+
+#[test]
+fn test_secret_new_cli_rejects_service_and_all_hosts_conflict() {
+    use clap::Parser;
+    use rocky::commands::Cli;
+
+    let res = Cli::try_parse_from([
+        "rocky",
+        "secret",
+        "new",
+        "foo",
+        "-s",
+        "postgrest",
+        "--all-hosts",
+    ]);
+    assert!(
+        res.is_err(),
+        "CLI parser should reject -s together with --all-hosts"
+    );
+}
+
+#[tokio::test]
+async fn test_secret_new_run_rejects_service_and_all_hosts_conflict() {
+    let ws = TestWorkspace::new();
+    let (fleet_path, _key_path, _pubkey) = setup_fleet_with_secrets_env(&ws);
+
+    let args = NewArgs {
+        name: "foo".to_string(),
+        env: Some("prod".to_string()),
+        service: vec!["postgrest".to_string()],
+        all_hosts: true,
+        from_file: None,
+        value: Some("SECRET=1\n".to_string()),
+    };
+
+    let res = new::run(args, Some(&fleet_path)).await;
+    assert!(matches!(res, Err(RockyError::TargetParse { .. })));
+}
+
+#[tokio::test]
+async fn test_secret_rekey_rejects_unknown_service_in_secrets_nix() {
+    let ws = TestWorkspace::new();
+    let (fleet_path, key_path, _pubkey) = setup_fleet_with_secrets_env(&ws);
+    fs::create_dir_all(fleet_path.join("services")).unwrap();
+    fs::write(fleet_path.join("services/postgres.nix"), "{ }\n").unwrap();
+
+    let env_dir = fleet_path.join("environments").join("prod");
+    fs::write(
+        env_dir.join("secrets.nix"),
+        r#"{
+  "db.age".publicKeys = recipientsFor [ "postgre" ];
+}
+"#,
+    )
+    .unwrap();
+
+    let rekey_args = RekeyArgs {
+        env: Some("prod".to_string()),
+        identity: Some(key_path),
+    };
+    let res = rekey::run(rekey_args, Some(&fleet_path)).await;
+    assert!(matches!(
+        res,
+        Err(RockyError::NotFound {
+            kind: Kind::Service,
+            ..
+        })
+    ));
 }
