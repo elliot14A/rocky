@@ -57,7 +57,8 @@ pub fn build_install_args(
         args.push(id.to_string_lossy().to_string());
     }
 
-    // Hardened rescue environment SSH flags per ADR-008
+    // The rescue environment's host key changes on every boot, so don't
+    // pin or persist it; just accept it for this one install session.
     args.push("--ssh-option".to_string());
     args.push("UserKnownHostsFile=/dev/null".to_string());
     args.push("--ssh-option".to_string());
@@ -153,7 +154,11 @@ pub async fn install_host(
         }
     });
 
-    let (exit_status, _, _) = tokio::join!(child.wait(), stdout_task, stderr_task,);
+    let (exit_status, _, _) = tokio::join!(
+        child.wait(),
+        stdout_task,
+        stderr_task,
+    );
 
     let exit_status = exit_status.context(ProcessSpawnSnafu {
         command: "nixos-anywhere",
