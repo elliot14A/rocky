@@ -17,6 +17,7 @@
       "original": {
         "owner": "ryantm",
         "repo": "agenix",
+        "rev": "3daa710894355fa2fad8243380af373a2b4046ef",
         "type": "github"
       }
     },
@@ -39,6 +40,7 @@
       "original": {
         "owner": "serokell",
         "repo": "deploy-rs",
+        "rev": "45ba3f8c5cb28396fff71671806e2550b464ac86",
         "type": "github"
       }
     },
@@ -59,6 +61,7 @@
       "original": {
         "owner": "nix-community",
         "repo": "disko",
+        "rev": "725ea35e410ad83be4931d1bff7e090eacaf3563",
         "type": "github"
       }
     },

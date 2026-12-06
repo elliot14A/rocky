@@ -12,7 +12,7 @@ use crate::error::{
 use crate::fs::Rollback;
 use crate::nix::{
     build_plan, diff_env, extract_host_services, format_plan, register_host_key,
-    resolve_secrets_dir, with_fleet, FleetPlan,
+    resolve_secrets_dir, with_fleet, FleetPlan, InstallItem,
 };
 use crate::process::{deploy_fleet, install_fleet, HostDeploy, HostInstall};
 use crate::ssh::{generate_host_key, parse_target, parse_targets, Target};
@@ -138,6 +138,60 @@ pub fn confirm_plan(assume_yes: bool, interactive: bool) -> Result<bool> {
     Ok(trimmed.eq_ignore_ascii_case("y") || trimmed.eq_ignore_ascii_case("yes"))
 }
 
+pub fn reconcile_partial_install_keys(
+    keys_nix_path: &Path,
+    original_keys: Option<&str>,
+    succeeded_keys: &[(&str, &str)],
+) -> Result<()> {
+    if original_keys.is_none() && succeeded_keys.is_empty() {
+        if keys_nix_path.exists() {
+            if let Some(parent) = keys_nix_path.parent() {
+                crate::fs::ensure_no_symlink_ancestors(parent)?;
+            }
+            std::fs::remove_file(keys_nix_path).context(IoSnafu {
+                path: keys_nix_path.to_path_buf(),
+            })?;
+        }
+        return Ok(());
+    }
+
+    let mut content = original_keys.unwrap_or("{\n}\n").to_string();
+    for &(host, pubkey) in succeeded_keys {
+        content = crate::nix::insert_host_key(&content, host, pubkey, keys_nix_path)?;
+    }
+    crate::fs::write_file(keys_nix_path, &content)?;
+    Ok(())
+}
+
+/// The SSH port to use when pinning `known_hosts` and probing Tailscale
+/// mesh connectivity *after* a host finishes installing.
+///
+/// `item.port` on an `InstallItem` is the ephemeral rescue-environment SSH
+/// port supplied via `-t host=ip:port` (used only by `nixos-anywhere`
+/// during the install session). The real NixOS system always listens on
+/// `STEADY_STATE_SSH_PORT` (22) once booted, per
+/// `templates/base/system/ssh.nix`. Reusing the rescue port here would pin
+/// the wrong `known_hosts` port and make the mesh probe time out even on a
+/// healthy, successfully-installed host.
+fn post_install_connectivity_port(_item: &InstallItem) -> u16 {
+    crate::process::ssh::STEADY_STATE_SSH_PORT
+}
+
+/// Formats the `(log: ...)` suffix for a failed install/deploy error
+/// message. `deploy_fleet`/`install_fleet`'s duplicate-host fast path
+/// (a caller bug, not a per-host runtime failure — a host appearing
+/// twice in the same batch never actually ran) has no log file to point
+/// to and uses an empty `PathBuf` as a sentinel; printing that unqualified
+/// produces a confusing `(log: )` with nothing after it. Omit the suffix
+/// entirely in that case instead.
+fn format_log_suffix(log_path: &Path) -> String {
+    if log_path.as_os_str().is_empty() {
+        String::new()
+    } else {
+        format!(" (log: {})", log_path.display())
+    }
+}
+
 async fn install_hosts(
     fleet_root: &Path,
     env_dir: &Path,
@@ -147,16 +201,18 @@ async fn install_hosts(
 ) -> Result<()> {
     let keys_nix_path = env_dir.join("keys.nix");
     let mut rollback = Rollback::new();
-
-    if keys_nix_path.exists() {
-        let original_keys = crate::fs::read_file(&keys_nix_path)?;
-        rollback.restore_file_on_failure(&keys_nix_path, original_keys);
+    let original_keys = if keys_nix_path.exists() {
+        let orig = crate::fs::read_file(&keys_nix_path)?;
+        rollback.restore_file_on_failure(&keys_nix_path, orig.clone());
+        Some(orig)
     } else {
         rollback.remove_file_on_failure(&keys_nix_path);
-    }
+        None
+    };
 
     let mut installs = Vec::new();
     let mut key_guards = Vec::new();
+    let mut host_pubkeys: HashMap<String, String> = HashMap::new();
 
     for item in &plan.install {
         ui::info(format!("Generating host key for '{}'...", item.host));
@@ -167,6 +223,7 @@ async fn install_hosts(
             item.host
         ));
         register_host_key(&keys_nix_path, &item.host, &key.public_key).await?;
+        host_pubkeys.insert(item.host.clone(), key.public_key.clone());
 
         installs.push(HostInstall {
             name: item.host.clone(),
@@ -184,15 +241,19 @@ async fn install_hosts(
     ui::info(format!("Installing {} host(s)...", installs.len()));
     let results = install_fleet(&installs, fleet_root, identity, concurrency.unwrap_or(4)).await;
 
+    let mut succeeded_hosts = Vec::new();
     let mut failed_hosts = Vec::new();
     for res in results {
         match res.status {
-            Ok(()) => ui::success(format!("Installed host '{}'", res.name)),
+            Ok(()) => {
+                ui::success(format!("Installed host '{}'", res.name));
+                succeeded_hosts.push(res.name);
+            }
             Err(err) => {
                 ui::error(format!(
-                    "Failed to install host '{}': {err} (log: {})",
+                    "Failed to install host '{}': {err}{}",
                     res.name,
-                    res.log_path.display()
+                    format_log_suffix(&res.log_path)
                 ));
                 failed_hosts.push(res.name);
             }
@@ -200,6 +261,28 @@ async fn install_hosts(
     }
 
     if !failed_hosts.is_empty() {
+        let succeeded_pairs: Vec<(&str, &str)> = succeeded_hosts
+            .iter()
+            .filter_map(|h| host_pubkeys.get(h).map(|pk| (h.as_str(), pk.as_str())))
+            .collect();
+        // Reconcile keys.nix to contain only the hosts that actually
+        // succeeded *before* disarming the rollback guard. If this call
+        // fails (e.g. a transient I/O error or a Nix syntax-verification
+        // failure on the rewrite), `rollback`'s Drop impl must still be
+        // armed so it restores keys.nix to its pristine pre-install state
+        // instead of leaving it listing hosts that never finished
+        // installing.
+        reconcile_partial_install_keys(&keys_nix_path, original_keys.as_deref(), &succeeded_pairs)?;
+        rollback.commit();
+        if !succeeded_pairs.is_empty() {
+            if let Err(fmt_err) = crate::nix::fmt([&keys_nix_path]).await {
+                tracing::warn!(error = %fmt_err, "failed to format keys.nix during partial install rollback");
+            }
+        }
+        if let Err(rekey_err) = rekey_environment(env_dir, &plan.environment, identity).await {
+            tracing::warn!(error = %rekey_err, "failed to rekey secrets during partial install rollback");
+        }
+
         return CommandExecutionSnafu {
             command: "install hosts".to_string(),
             status: 1,
@@ -245,10 +328,10 @@ async fn deploy_hosts(
 
     let mut deploys = Vec::new();
     for item in &plan.deploy {
+        let full_node_name = format!("{}-{}", plan.environment, item.host);
         let hostname = if item.address != item.host {
             Some(item.address.clone())
         } else {
-            let full_node_name = format!("{}-{}", plan.environment, item.host);
             let resolved =
                 crate::process::ssh::resolve_target_address(&full_node_name, &domain).await;
             if resolved != full_node_name && !resolved.is_empty() {
@@ -258,15 +341,24 @@ async fn deploy_hosts(
             }
         };
 
+        let target_for_pin = hostname.as_deref().unwrap_or(&full_node_name);
+        let known_hosts = crate::ssh::sync_pinned_known_hosts(
+            fleet_root,
+            &plan.environment,
+            &item.host,
+            &[(target_for_pin, item.port), (&full_node_name, item.port)],
+        )?;
+
         deploys.push(HostDeploy {
             name: item.host.clone(),
-            flake_attr: Some(format!("{}-{}", plan.environment, item.host)),
+            flake_attr: Some(full_node_name),
             hostname,
             port: if item.port == 22 {
                 None
             } else {
                 Some(item.port)
             },
+            known_hosts,
         });
     }
 
@@ -279,9 +371,9 @@ async fn deploy_hosts(
             Ok(()) => ui::success(format!("Deployed host '{}'", res.name)),
             Err(err) => {
                 ui::error(format!(
-                    "Failed to deploy host '{}': {err} (log: {})",
+                    "Failed to deploy host '{}': {err}{}",
                     res.name,
-                    res.log_path.display()
+                    format_log_suffix(&res.log_path)
                 ));
                 failed_hosts.push(res.name);
             }
@@ -310,6 +402,7 @@ pub async fn run(args: UpArgs, target: Option<&Path>) -> Result<()> {
 }
 
 async fn execute(args: UpArgs, fleet_root: &Path) -> Result<()> {
+    crate::validate::validate_name(Kind::Environment, &args.environment)?;
     let env_dir = fleet_root.join("environments").join(&args.environment);
     ensure!(
         env_dir.is_dir(),
@@ -366,6 +459,14 @@ async fn execute(args: UpArgs, fleet_root: &Path) -> Result<()> {
             .unwrap_or_default();
 
         for item in &plan.install {
+            let steady_port = post_install_connectivity_port(item);
+            let mesh_node = format!("{}-{}", plan.environment, item.host);
+            let known_hosts = crate::ssh::sync_pinned_known_hosts(
+                fleet_root,
+                &plan.environment,
+                &item.host,
+                &[(&item.address, steady_port), (&mesh_node, steady_port)],
+            )?;
             ui::info(format!(
                 "Verifying mesh connectivity for host '{}'...",
                 item.host
@@ -375,8 +476,9 @@ async fn execute(args: UpArgs, fleet_root: &Path) -> Result<()> {
                 &item.host,
                 &domain,
                 &item.address,
-                item.port,
+                steady_port,
                 identity,
+                &known_hosts,
                 60,
             )
             .await?;
@@ -422,6 +524,43 @@ mod tests {
         assert_eq!(targets.len(), 2);
         assert_eq!(targets.get("node-01").unwrap().port, 22);
         assert_eq!(targets.get("node-02").unwrap().port, 2222);
+    }
+
+    #[test]
+    fn format_log_suffix_omits_unqualified_empty_log_path() {
+        // Regression test: deploy_fleet/install_fleet's duplicate-host
+        // fast path uses an empty PathBuf as a "no log file" sentinel
+        // (it's a caller bug, not a per-host runtime failure — the host
+        // never actually ran). Printing that unqualified used to produce
+        // a confusing "(log: )" with nothing after it.
+        assert_eq!(format_log_suffix(&PathBuf::new()), "");
+        assert_eq!(
+            format_log_suffix(&PathBuf::from("/var/log/rocky/node-01-deploy.log")),
+            " (log: /var/log/rocky/node-01-deploy.log)"
+        );
+    }
+
+    #[test]
+    fn post_install_connectivity_port_ignores_rescue_port_and_uses_steady_state_22() {
+        // Regression test: the rescue-environment port from `-t
+        // host=ip:port` (used only by nixos-anywhere during install) must
+        // never leak into post-install known_hosts pinning / mesh
+        // probing. The real system always listens on port 22.
+        let non_standard_rescue = InstallItem {
+            host: "node-01".to_string(),
+            address: "203.0.113.5".to_string(),
+            port: 2222,
+            services: vec![],
+        };
+        assert_eq!(post_install_connectivity_port(&non_standard_rescue), 22);
+
+        let default_rescue = InstallItem {
+            host: "node-02".to_string(),
+            address: "203.0.113.6".to_string(),
+            port: 22,
+            services: vec![],
+        };
+        assert_eq!(post_install_connectivity_port(&default_rescue), 22);
     }
 
     #[test]

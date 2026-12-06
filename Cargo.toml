@@ -54,3 +54,6 @@ shlex.workspace = true
 clap_complete.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
+
+[dev-dependencies]
+libc.workspace = true

@@ -11,6 +11,8 @@ pub mod ssh;
 pub mod tui;
 pub mod up;
 
+use std::path::PathBuf;
+
 use clap::{Parser, Subcommand};
 
 use crate::error::Result;
@@ -22,8 +24,11 @@ pub struct Cli {
     #[arg(short, long, global = true)]
     pub verbose: bool,
 
+    #[arg(short = 'i', long, help = "Path to SSH private key identity file for TUI")]
+    pub identity: Option<PathBuf>,
+
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -58,26 +63,23 @@ pub enum Command {
     /// Connect to a fleet host over the mesh network
     Ssh(ssh::SshArgs),
 
-    /// Launch interactive fleet terminal interface
-    Tui(tui::TuiArgs),
-
     /// Deploy and install fleet hosts
     Up(up::UpArgs),
 }
 
-pub async fn execute(command: Command) -> Result<()> {
+pub async fn execute(command: Option<Command>, identity: Option<PathBuf>) -> Result<()> {
     match command {
-        Command::Check(args) => check::run(args, None).await,
-        Command::Completion(args) => completion::run(args),
-        Command::Env(args) => env::run(args, None).await,
-        Command::Host(args) => host::run(args, None).await,
-        Command::Init(args) => init::run(args).await,
-        Command::Logs(args) => logs::run(args, None).await,
-        Command::Mesh(args) => mesh::run(args, None).await,
-        Command::Secret(args) => secret::run(args, None).await,
-        Command::Service(args) => service::run(args, None).await,
-        Command::Ssh(args) => ssh::run(args, None).await,
-        Command::Tui(args) => tui::run(args, None).await,
-        Command::Up(args) => up::run(args, None).await,
+        Some(Command::Check(args)) => check::run(args, None).await,
+        Some(Command::Completion(args)) => completion::run(args),
+        Some(Command::Env(args)) => env::run(args, None).await,
+        Some(Command::Host(args)) => host::run(args, None).await,
+        Some(Command::Init(args)) => init::run(args).await,
+        Some(Command::Logs(args)) => logs::run(args, None).await,
+        Some(Command::Mesh(args)) => mesh::run(args, None).await,
+        Some(Command::Secret(args)) => secret::run(args, None).await,
+        Some(Command::Service(args)) => service::run(args, None).await,
+        Some(Command::Ssh(args)) => ssh::run(args, None).await,
+        Some(Command::Up(args)) => up::run(args, None).await,
+        None => tui::run(tui::TuiArgs { identity }, None).await,
     }
 }

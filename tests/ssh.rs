@@ -158,8 +158,9 @@ async fn test_ssh_resolves_service_to_host_or_fails_mesh() {
 
 #[test]
 fn test_ssh_build_args_formatting() {
+    let kh = std::path::Path::new("/fleet/.rocky/prod-edge.known_hosts");
     let extra = vec!["-p".to_string(), "2222".to_string(), "uptime".to_string()];
-    let args = build_ssh_args(None, "100.64.0.2", "rocky", &extra);
+    let args = build_ssh_args(None, "100.64.0.2", "rocky", kh, &extra);
 
     assert_eq!(
         args,
@@ -167,7 +168,9 @@ fn test_ssh_build_args_formatting() {
             "-o",
             "ForwardAgent=no",
             "-o",
-            "StrictHostKeyChecking=accept-new",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "UserKnownHostsFile=/fleet/.rocky/prod-edge.known_hosts",
             "rocky@100.64.0.2",
             "-p",
             "2222",
@@ -179,7 +182,8 @@ fn test_ssh_build_args_formatting() {
 #[test]
 fn test_ssh_build_args_with_identity_key() {
     let identity = std::path::Path::new("/home/user/.ssh/agenix_ed25519");
-    let args = build_ssh_args(Some(identity), "100.64.0.5", "rocky", &[]);
+    let kh = std::path::Path::new("/fleet/.rocky/prod-edge.known_hosts");
+    let args = build_ssh_args(Some(identity), "100.64.0.5", "rocky", kh, &[]);
 
     assert_eq!(
         args,
@@ -191,7 +195,9 @@ fn test_ssh_build_args_with_identity_key() {
             "-o",
             "ForwardAgent=no",
             "-o",
-            "StrictHostKeyChecking=accept-new",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "UserKnownHostsFile=/fleet/.rocky/prod-edge.known_hosts",
             "rocky@100.64.0.5",
         ]
     );

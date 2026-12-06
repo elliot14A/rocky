@@ -14,16 +14,21 @@ struct TailscaleBackendStatus {
     backend_state: Option<String>,
 }
 
-pub fn build_probe_args(port: u16, identity: Option<&Path>, target: &str) -> Vec<String> {
+pub fn build_probe_args(
+    port: u16,
+    identity: Option<&Path>,
+    target: &str,
+    known_hosts: &Path,
+) -> Vec<String> {
     let mut args = vec![
         "-F".to_string(),
         "/dev/null".to_string(),
         "-o".to_string(),
         "BatchMode=yes".to_string(),
         "-o".to_string(),
-        "StrictHostKeyChecking=accept-new".to_string(),
+        "StrictHostKeyChecking=yes".to_string(),
         "-o".to_string(),
-        "UserKnownHostsFile=/dev/null".to_string(),
+        format!("UserKnownHostsFile={}", known_hosts.display()),
         "-o".to_string(),
         "ConnectTimeout=3".to_string(),
         "-p".to_string(),
@@ -55,6 +60,7 @@ pub fn is_tailscale_online(output: &str) -> bool {
         .unwrap_or(false)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn probe_tailscale_connectivity(
     env: &str,
     host: &str,
@@ -62,6 +68,7 @@ pub async fn probe_tailscale_connectivity(
     target: &str,
     port: u16,
     identity: Option<&Path>,
+    known_hosts: &Path,
     timeout_seconds: u64,
 ) -> Result<()> {
     validate_name(Kind::Environment, env)?;
@@ -82,7 +89,11 @@ pub async fn probe_tailscale_connectivity(
             target
         };
 
-        let args = build_probe_args(port, identity_path.as_deref(), candidate_target);
+        let mut args = build_probe_args(port, identity_path.as_deref(), candidate_target, known_hosts);
+        args.splice(
+            2..2,
+            ["-o".to_string(), format!("HostKeyAlias={full_node_name}")],
+        );
         let mut cmd = tokio::process::Command::new("ssh");
         cmd.args(&args).kill_on_drop(true);
 
@@ -140,7 +151,8 @@ mod tests {
 
     #[test]
     fn test_build_probe_args_without_identity() {
-        let args = build_probe_args(22, None, "10.0.0.1");
+        let kh = Path::new("/fleet/.rocky/prod-edge.known_hosts");
+        let args = build_probe_args(22, None, "10.0.0.1", kh);
         assert_eq!(
             args,
             vec![
@@ -149,9 +161,9 @@ mod tests {
                 "-o",
                 "BatchMode=yes",
                 "-o",
-                "StrictHostKeyChecking=accept-new",
+                "StrictHostKeyChecking=yes",
                 "-o",
-                "UserKnownHostsFile=/dev/null",
+                "UserKnownHostsFile=/fleet/.rocky/prod-edge.known_hosts",
                 "-o",
                 "ConnectTimeout=3",
                 "-p",
@@ -167,7 +179,8 @@ mod tests {
     #[test]
     fn test_build_probe_args_with_identity() {
         let id = PathBuf::from("/home/user/.ssh/id_ed25519");
-        let args = build_probe_args(2222, Some(&id), "node-01");
+        let kh = Path::new("/fleet/.rocky/prod-node-01.known_hosts");
+        let args = build_probe_args(2222, Some(&id), "node-01", kh);
         assert_eq!(
             args,
             vec![
@@ -176,9 +189,9 @@ mod tests {
                 "-o",
                 "BatchMode=yes",
                 "-o",
-                "StrictHostKeyChecking=accept-new",
+                "StrictHostKeyChecking=yes",
                 "-o",
-                "UserKnownHostsFile=/dev/null",
+                "UserKnownHostsFile=/fleet/.rocky/prod-node-01.known_hosts",
                 "-o",
                 "ConnectTimeout=3",
                 "-p",

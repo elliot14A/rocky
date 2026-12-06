@@ -701,6 +701,7 @@ dependencies = [
  "clap_complete",
  "crossterm",
  "indicatif",
+ "libc",
  "ratatui",
  "rnix",
  "rowan",

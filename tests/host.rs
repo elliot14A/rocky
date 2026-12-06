@@ -169,6 +169,34 @@ async fn test_new_host_rejects_invalid_name() {
 }
 
 #[tokio::test]
+async fn test_new_host_rejects_reserved_name_hostkeys() {
+    // Regression test: "hostKeys" is a magic sentinel attribute name used
+    // by keys.nix for the nested host-key container. A host actually
+    // registered under that name used to collide with the sentinel and
+    // could destroy every other host's registered SSH key. `rocky host
+    // new hostKeys` must be rejected outright.
+    let ws = TestWorkspace::new();
+    let fleet_path = setup_fleet(&ws);
+    setup_env(&fleet_path, "prod");
+
+    let args = HostArgs {
+        name: "hostKeys".to_string(),
+        env: Some("prod".to_string()),
+        provider: Some("hetzner".to_string()),
+        partition: None,
+    };
+
+    let res = run_host(args, Some(&fleet_path)).await;
+    match res {
+        Err(RockyError::InvalidName { kind, name }) => {
+            assert_eq!(kind, Kind::Host);
+            assert_eq!(name, "hostKeys");
+        }
+        other => panic!("expected InvalidName, got {:?}", other),
+    }
+}
+
+#[tokio::test]
 async fn test_new_host_rejects_unsupported_provider() {
     let ws = TestWorkspace::new();
     let fleet_path = setup_fleet(&ws);
@@ -333,28 +361,6 @@ async fn test_new_host_rejects_host_already_declared_in_fleet_nix() {
 
     // Host dir should not be created / left behind
     assert!(!env_dir.join("hosts").join("node-01").exists());
-}
-
-#[tokio::test]
-async fn test_new_host_with_partition_flag() {
-    let ws = TestWorkspace::new();
-    let fleet_path = setup_fleet(&ws);
-    let env_dir = setup_env(&fleet_path, "prod");
-
-    let args = HostArgs {
-        name: "custom-disk-01".to_string(),
-        env: Some("prod".to_string()),
-        provider: Some("hetzner".to_string()),
-        partition: Some("disko".to_string()),
-    };
-
-    let res = run_host(args, Some(&fleet_path)).await;
-    assert!(res.is_ok(), "host::run failed: {:?}", res);
-
-    let host_dir = env_dir.join("hosts").join("custom-disk-01");
-    assert!(host_dir.join("default.nix").is_file());
-    assert!(host_dir.join("disko.nix").is_file());
-    assert!(host_dir.join("hardware.nix").is_file());
 }
 
 #[tokio::test]

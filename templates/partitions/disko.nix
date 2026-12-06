@@ -1,4 +1,4 @@
-{ lib, ... }:
+{ config, lib, ... }:
 
 {
   disko.devices.disk.main = {
@@ -113,4 +113,13 @@
   #     };
   #   };
   # };
+
+  assertions = [
+    {
+      assertion = builtins.all (
+        s: (s.randomEncryption.enable or false) || lib.hasPrefix "/dev/mapper/" (s.device or "")
+      ) config.swapDevices;
+      message = "Rocky requires swap devices to use randomEncryption or encrypted /dev/mapper devices so RAM-resident Agenix secrets cannot leak to unencrypted swap.";
+    }
+  ];
 }

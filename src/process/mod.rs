@@ -5,6 +5,7 @@ pub mod install;
 pub mod journal;
 pub mod log;
 pub mod mesh;
+pub mod signal;
 pub mod ssh;
 
 pub use deploy::{
@@ -22,4 +23,5 @@ pub use mesh::{
     check_workstation_tailscale, get_fleet_mesh_status, mesh_join, mesh_leave, resolve_authkey,
     resolve_domain, resolve_login_server, FleetHostStatus, FleetMeshStatus,
 };
+pub use signal::shutdown_signal;
 pub use ssh::{build_ssh_args, execute_ssh};

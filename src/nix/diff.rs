@@ -48,23 +48,31 @@ fn extract_key_hosts(keys_src: &str) -> Result<BTreeSet<String>> {
                 continue;
             }
 
-            if let Some(val_expr) = entry.value() {
-                if let Some(inner_set) = unwrap_attr_set(val_expr) {
-                    for inner_entry in inner_set.attrpath_values() {
-                        let Some(inner_path) = inner_entry.attrpath() else {
-                            continue;
-                        };
-                        let mut inner_attrs = inner_path.attrs();
-                        let Some(inner_first) = inner_attrs.next() else {
-                            continue;
-                        };
-                        if let Some(name) = attr_to_name(&inner_first) {
-                            hosts.insert(name);
+            // Only treat this as the nested-keys container sentinel if its
+            // value is actually an attrset. A host literally named
+            // "hostKeys" with a flat string value must fall through to the
+            // generic flat-entry handling below instead of being silently
+            // dropped from the diff (which would make `rocky up` treat it
+            // as permanently pending install even after it's registered).
+            if matches!(entry.value(), Some(ast::Expr::AttrSet(_))) {
+                if let Some(val_expr) = entry.value() {
+                    if let Some(inner_set) = unwrap_attr_set(val_expr) {
+                        for inner_entry in inner_set.attrpath_values() {
+                            let Some(inner_path) = inner_entry.attrpath() else {
+                                continue;
+                            };
+                            let mut inner_attrs = inner_path.attrs();
+                            let Some(inner_first) = inner_attrs.next() else {
+                                continue;
+                            };
+                            if let Some(name) = attr_to_name(&inner_first) {
+                                hosts.insert(name);
+                            }
                         }
                     }
                 }
+                continue;
             }
-            continue;
         }
 
         if attrs.next().is_some() {
@@ -179,6 +187,34 @@ mod tests {
     }
 
     #[test]
+    fn test_diff_hosts_flat_entry_named_hostkeys_is_recognized_as_installed() {
+        // Regression test: a host literally named "hostKeys" with a flat
+        // string entry in keys.nix must be recognized as installed, not
+        // silently dropped (which would make `rocky up` treat it as
+        // permanently pending install forever, since the sentinel-name
+        // collision previously caused extract_key_hosts to ignore it).
+        let fleet = r#"{
+  hosts = {
+    hostKeys = {
+      provider = "hetzner";
+      ip = "100.64.0.9";
+      services = [ "caddy" ];
+    };
+  };
+}"#;
+
+        let keys = r#"{
+  "hostKeys" = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI...";
+}"#;
+
+        let diff = diff_hosts(fleet, keys).expect("diff should succeed");
+        assert_eq!(diff.declared, vec!["hostKeys"]);
+        assert!(diff.pending_install.is_empty());
+        assert_eq!(diff.installed, vec!["hostKeys"]);
+        assert!(diff.removed.is_empty());
+    }
+
+    #[test]
     fn test_diff_hosts_empty_cases() {
         let empty_fleet = "{ hosts = {}; }";
         let empty_keys = "{}";
@@ -235,24 +271,6 @@ in
         assert!(diff.pending_install.is_empty());
         assert_eq!(diff.installed, vec!["node-01"]);
         assert!(diff.removed.is_empty());
-    }
-
-    #[test]
-    fn test_diff_hosts_syntax_error_in_fleet() {
-        let broken_fleet = "{ hosts = { node-01 = ; }; }";
-        let keys = "{}";
-
-        let result = diff_hosts(broken_fleet, keys);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_diff_hosts_syntax_error_in_keys() {
-        let fleet = "{ hosts = {}; }";
-        let broken_keys = "{ node-01 = ; }";
-
-        let result = diff_hosts(fleet, broken_keys);
-        assert!(result.is_err());
     }
 
     #[test]

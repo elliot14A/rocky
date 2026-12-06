@@ -31,6 +31,7 @@ pub fn build_ssh_args(
     identity_file: Option<&Path>,
     target_addr: &str,
     user: &str,
+    known_hosts: &Path,
     extra_args: &[String],
 ) -> Vec<String> {
     let mut args = Vec::new();
@@ -43,7 +44,9 @@ pub fn build_ssh_args(
     args.push("-o".to_string());
     args.push("ForwardAgent=no".to_string());
     args.push("-o".to_string());
-    args.push("StrictHostKeyChecking=accept-new".to_string());
+    args.push("StrictHostKeyChecking=yes".to_string());
+    args.push("-o".to_string());
+    args.push(format!("UserKnownHostsFile={}", known_hosts.display()));
     args.push(format!("{user}@{target_addr}"));
     if !extra_args.is_empty() {
         args.extend(extra_args.iter().cloned());
@@ -52,6 +55,14 @@ pub fn build_ssh_args(
 }
 
 pub const ROCKY_USER: &str = "rocky";
+
+/// The SSH port the *steady-state* NixOS system always listens on, per
+/// `templates/base/system/ssh.nix` (hardcoded, never configured otherwise).
+/// This is distinct from a rescue-environment port a caller may pass via
+/// `-t host=ip:port` during `rocky up` installation, which only applies to
+/// the ephemeral `nixos-anywhere` install session and never to the real
+/// system that boots afterward.
+pub const STEADY_STATE_SSH_PORT: u16 = 22;
 
 pub async fn execute_ssh(
     fleet_root: &Path,
@@ -132,7 +143,19 @@ pub async fn execute_ssh(
     let mesh_node = format!("{env}-{host}");
     let resolved_addr = resolve_target_address(&mesh_node, &domain).await;
     let identity = resolve_identity_key(identity_arg)?;
-    let ssh_args = build_ssh_args(identity.as_deref(), &resolved_addr, ROCKY_USER, extra_args);
+    let known_hosts = crate::ssh::sync_pinned_known_hosts(
+        fleet_root,
+        env,
+        &host,
+        &[(&resolved_addr, 22), (&mesh_node, 22)],
+    )?;
+    let ssh_args = build_ssh_args(
+        identity.as_deref(),
+        &resolved_addr,
+        ROCKY_USER,
+        &known_hosts,
+        extra_args,
+    );
     exec_ssh(&ssh_args)
 }
 
@@ -186,8 +209,9 @@ mod tests {
     #[test]
     fn test_build_ssh_args_with_identity_and_command() {
         let key = Path::new("/home/user/.ssh/id_ed25519");
+        let kh = Path::new("/fleet/.rocky/prod-web.known_hosts");
         let extra = vec!["uptime".to_string(), "-v".to_string()];
-        let args = build_ssh_args(Some(key), "100.64.0.2", "rocky", &extra);
+        let args = build_ssh_args(Some(key), "100.64.0.2", "rocky", kh, &extra);
 
         assert_eq!(
             args,
@@ -199,7 +223,9 @@ mod tests {
                 "-o",
                 "ForwardAgent=no",
                 "-o",
-                "StrictHostKeyChecking=accept-new",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "UserKnownHostsFile=/fleet/.rocky/prod-web.known_hosts",
                 "rocky@100.64.0.2",
                 "uptime",
                 "-v"
@@ -210,7 +236,8 @@ mod tests {
     #[test]
     fn test_build_ssh_args_without_identity() {
         let extra: Vec<String> = Vec::new();
-        let args = build_ssh_args(None, "prod-db.rocky.internal", "rocky", &extra);
+        let kh = Path::new("/fleet/.rocky/prod-db.known_hosts");
+        let args = build_ssh_args(None, "prod-db.rocky.internal", "rocky", kh, &extra);
 
         assert_eq!(
             args,
@@ -218,7 +245,9 @@ mod tests {
                 "-o",
                 "ForwardAgent=no",
                 "-o",
-                "StrictHostKeyChecking=accept-new",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "UserKnownHostsFile=/fleet/.rocky/prod-db.known_hosts",
                 "rocky@prod-db.rocky.internal"
             ]
         );

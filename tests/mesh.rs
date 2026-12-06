@@ -111,6 +111,7 @@ async fn test_mesh_join_rejects_missing_environment() {
             env: Some("nonexistent".to_string()),
             env_flag: None,
             authkey: Some("test-key".to_string()),
+            authkey_stdin: false,
             identity: None,
             login_server: None,
             force_reauth: false,
@@ -195,4 +196,33 @@ async fn test_mesh_status_command_executes_cleanly() {
 
     let result_flag = mesh::run(args_with_flag, Some(&fleet_path)).await;
     assert!(result_flag.is_ok());
+}
+
+#[test]
+fn test_mesh_join_cli_supports_authkey_stdin_and_rejects_conflict() {
+    use clap::Parser;
+    use rocky::commands::{Cli, Command};
+
+    let parsed = Cli::try_parse_from(["rocky", "mesh", "join", "prod", "--authkey-stdin"])
+        .expect("--authkey-stdin should parse");
+    match parsed.command {
+        Some(Command::Mesh(MeshArgs {
+            command: MeshCommand::Join(args),
+        })) => assert!(args.authkey_stdin),
+        _ => panic!("expected Mesh Join command"),
+    }
+
+    let conflict = Cli::try_parse_from([
+        "rocky",
+        "mesh",
+        "join",
+        "prod",
+        "--authkey",
+        "tskey-auth-123",
+        "--authkey-stdin",
+    ]);
+    assert!(
+        conflict.is_err(),
+        "--authkey and --authkey-stdin must conflict"
+    );
 }

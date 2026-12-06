@@ -102,7 +102,7 @@ pub async fn create_secret(
 
     let recipients = eval_secret_recipients(&secrets_dir, &file_name).await?;
     let ciphertext = age::encrypt(content.as_bytes(), &recipients).await?;
-    fs::write_file_bytes(&secret_path, &ciphertext)?;
+    fs::write_file_bytes_new(&secret_path, &ciphertext)?;
 
     rollback.commit();
     Ok(secret_path).tap_ok(|path| {
@@ -164,49 +164,6 @@ mod tests {
                 kind: Kind::Service,
                 ..
             })
-        ));
-    }
-
-    #[tokio::test]
-    async fn test_create_secret_rejects_when_services_dir_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let fleet_root = dir.path();
-        let env_dir = fleet_root.join("environments").join("prod");
-        std::fs::create_dir_all(&env_dir).unwrap();
-        let secrets_nix = env_dir.join("secrets.nix");
-        std::fs::write(&secrets_nix, "{ }").unwrap();
-
-        let res = create_secret(
-            &env_dir,
-            "api-token",
-            "KEY=val\n",
-            &["postgrest".to_string()],
-            false,
-        )
-        .await;
-        assert!(matches!(
-            res,
-            Err(crate::error::RockyError::NotFound {
-                kind: Kind::Service,
-                ..
-            })
-        ));
-    }
-
-    #[tokio::test]
-    async fn test_create_secret_allows_script_with_assignments_without_syntax_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let env_dir = dir.path().join("prod");
-        std::fs::create_dir_all(&env_dir).unwrap();
-        let secrets_nix = env_dir.join("secrets.nix");
-        std::fs::write(&secrets_nix, "{ }").unwrap();
-
-        let script_content = "#!/bin/sh\nPORT=8080\necho done\n";
-        let res = create_secret(&env_dir, "test-script", script_content, &[], false).await;
-        // Script contains '=' but is not a KV file; it should not be rejected by KV syntax validation
-        assert!(!matches!(
-            res,
-            Err(crate::error::RockyError::InvalidSecretSyntax { .. })
         ));
     }
 

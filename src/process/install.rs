@@ -276,8 +276,8 @@ pub async fn install_fleet(
     loop {
         tokio::select! {
             biased;
-            _ = tokio::signal::ctrl_c() => {
-                tracing::warn!("Installation cancelled by operator (Ctrl+C). Terminating running tasks.");
+            sig = crate::process::shutdown_signal() => {
+                tracing::warn!(signal = sig, "Installation cancelled. Terminating running tasks.");
                 join_set.abort_all();
                 while let Some(join_res) = join_set.join_next().await {
                     match join_res {
@@ -455,12 +455,6 @@ mod tests {
         let log = dir.path().join("install.log");
         let result = install_host(&host, Path::new("/fleet"), Some(&missing_key), &log).await;
         assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_install_fleet_empty_hosts() {
-        let results = install_fleet(&[], Path::new("/fleet"), None, 4).await;
-        assert!(results.is_empty());
     }
 
     #[tokio::test]

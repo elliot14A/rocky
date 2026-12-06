@@ -40,17 +40,35 @@ impl Drop for Rollback {
     fn drop(&mut self) {
         if !self.committed {
             for (path, content) in self.files_to_restore.iter().rev() {
-                if let Err(err) = std::fs::write(path, content) {
+                if let Err(err) = crate::fs::write_file(path, content) {
                     tracing::warn!(path = %path.display(), error = %err, "failed to restore file during rollback");
                 }
             }
             for file in self.files_to_remove.iter().rev() {
-                if let Err(err) = std::fs::remove_file(file) {
+                let check = file
+                    .parent()
+                    .map(crate::fs::ensure_no_symlink_ancestors)
+                    .unwrap_or(Ok(()));
+                if let Err(err) = check.and_then(|()| {
+                    std::fs::remove_file(file).map_err(|e| crate::error::RockyError::Io {
+                        path: file.clone(),
+                        source: e,
+                    })
+                }) {
                     tracing::warn!(path = %file.display(), error = %err, "failed to remove file during rollback");
                 }
             }
             for dir in self.dirs_to_remove.iter().rev() {
-                if let Err(err) = std::fs::remove_dir_all(dir) {
+                let check = dir
+                    .parent()
+                    .map(crate::fs::ensure_no_symlink_ancestors)
+                    .unwrap_or(Ok(()));
+                if let Err(err) = check.and_then(|()| {
+                    std::fs::remove_dir_all(dir).map_err(|e| crate::error::RockyError::Io {
+                        path: dir.clone(),
+                        source: e,
+                    })
+                }) {
                     tracing::warn!(path = %dir.display(), error = %err, "failed to remove directory during rollback");
                 }
             }
@@ -122,5 +140,28 @@ mod tests {
 
         assert!(target_dir.exists());
         assert_eq!(std::fs::read_to_string(&file_path).unwrap(), "new content");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_rollback_rejects_ancestor_symlink_escape() {
+        let dir = tempdir().unwrap();
+        let fleet = dir.path().join("fleet");
+        let outside = tempdir().unwrap();
+        std::fs::create_dir_all(&fleet).unwrap();
+        std::os::unix::fs::symlink(outside.path(), fleet.join("environments")).unwrap();
+
+        let escaped_file = fleet.join("environments/evil-target/keys.nix");
+        let escaped_dir = fleet.join("environments/evil-dir");
+        std::fs::create_dir_all(outside.path().join("evil-dir")).unwrap();
+
+        {
+            let mut rollback = Rollback::new();
+            rollback.restore_file_on_failure(&escaped_file, "ORIGINAL_KEYS_CONTENT");
+            rollback.remove_dir_on_failure(&escaped_dir);
+        }
+
+        assert!(!outside.path().join("evil-target").exists());
+        assert!(outside.path().join("evil-dir").exists());
     }
 }

@@ -356,6 +356,12 @@ pub async fn execute_logs(
     let mesh_node = format!("{env_raw}-{}", target.host);
     let resolved_addr = crate::process::ssh::resolve_target_address(&mesh_node, &domain).await;
     let identity = crate::process::ssh::resolve_identity_key(identity_arg)?;
+    let known_hosts = crate::ssh::sync_pinned_known_hosts(
+        fleet_root,
+        env_raw,
+        &target.host,
+        &[(&resolved_addr, 22), (&mesh_node, 22)],
+    )?;
 
     let journal_args = build_journalctl_args(&target, opts);
     let remote_cmd = shlex::try_join(journal_args.iter().map(|s| s.as_str())).map_err(|_| {
@@ -366,12 +372,16 @@ pub async fn execute_logs(
         .build()
     })?;
 
-    let ssh_args = crate::process::ssh::build_ssh_args(
+    let mut ssh_args = crate::process::ssh::build_ssh_args(
         identity.as_deref(),
         &resolved_addr,
         crate::process::ssh::ROCKY_USER,
+        &known_hosts,
         &[remote_cmd],
     );
+    if opts.follow {
+        ssh_args.insert(0, "-t".to_string());
+    }
 
     crate::process::ssh::exec_ssh(&ssh_args)
 }
