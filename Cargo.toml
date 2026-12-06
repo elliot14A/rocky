@@ -30,6 +30,7 @@ shlex = "2.0"
 clap_complete = "4.5"
 ratatui = "0.29"
 crossterm = "0.28"
+fd-lock = "4.0.4"
 
 [package]
 name = "rocky"
@@ -54,6 +55,7 @@ shlex.workspace = true
 clap_complete.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
+fd-lock.workspace = true
 
 [dev-dependencies]
 libc.workspace = true
