@@ -22,7 +22,10 @@ in
   services.tailscale = {
     enable = true;
     authKeyFile = lib.mkIf hasAuthKey config.age.secrets."tailscale-authkey".path;
-    extraUpFlags = loginFlags ++ [ "--ssh" ];
+    # Tailscale SSH (--ssh) is intentionally not enabled: it would open a
+    # second SSH auth path outside of the hardened services.openssh config
+    # below, with no ACL policy in this repo to constrain it.
+    extraUpFlags = loginFlags;
   };
 
   services.resolved.enable = true;
