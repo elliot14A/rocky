@@ -199,6 +199,14 @@ async fn install_hosts(
     identity: Option<&Path>,
     concurrency: Option<usize>,
 ) -> Result<()> {
+    // Held for the entire install (key generation, keys.nix registration,
+    // Agenix rekey, and nixos-anywhere install) so a concurrent `rocky up`
+    // or `rocky secret new`/edit/rekey against this same environment can't
+    // interleave writes to keys.nix/secrets.nix/*.age, and so two operators
+    // can't both try to install the same pending host at once.
+    let mut env_lock = crate::fs::EnvLock::open(env_dir)?;
+    let _lock_guard = env_lock.acquire()?;
+
     let keys_nix_path = env_dir.join("keys.nix");
     let mut rollback = Rollback::new();
     let original_keys = if keys_nix_path.exists() {

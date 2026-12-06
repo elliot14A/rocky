@@ -2,6 +2,7 @@ use std::path::Path;
 
 use crate::crypto::secret::create::create_secret;
 use crate::error::Result;
+use crate::fs::EnvLock;
 use crate::nix;
 use crate::templates::env::create as create_environment;
 use crate::templates::host::create as create_host;
@@ -62,6 +63,12 @@ pub async fn create_secret_entity(
     identity: Option<&Path>,
 ) -> Result<String> {
     let env_dir = fleet_root.join("environments").join(env_name);
+
+    // Same cross-process guard the CLI's `rocky secret new` takes — the
+    // TUI calls `create_secret` directly rather than through that command.
+    let mut env_lock = EnvLock::open(&env_dir)?;
+    let _lock_guard = env_lock.acquire()?;
+
     create_secret(&env_dir, name, "", &[], all_hosts).await?;
 
     let _ = crate::crypto::secret::edit::edit_secret(&env_dir, name, identity).await;

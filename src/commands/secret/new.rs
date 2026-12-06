@@ -52,6 +52,12 @@ async fn execute(args: NewArgs, fleet_root: &Path) -> Result<()> {
 
     let (env_name, env_dir) = nix::resolve_environment(fleet_root, args.env.as_deref())?;
 
+    // Held across the secrets.nix edit + encrypt-and-write below so a
+    // concurrent `rocky up`/`rocky secret rekey`/edit against this same
+    // environment can't interleave writes.
+    let mut env_lock = fs::EnvLock::open(&env_dir)?;
+    let _lock_guard = env_lock.acquire()?;
+
     let content = if let Some(path) = &args.from_file {
         fs::read_file(path)?
     } else if let Some(val) = &args.value {

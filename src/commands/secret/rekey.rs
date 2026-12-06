@@ -4,6 +4,7 @@ use clap::Args;
 use tap::prelude::*;
 
 use crate::error::Result;
+use crate::fs::EnvLock;
 use crate::{crypto, nix, ui};
 
 #[derive(Args, Debug, Clone)]
@@ -31,6 +32,12 @@ async fn execute(args: RekeyArgs, fleet_root: &Path) -> Result<()> {
     if secrets_nix.is_file() {
         nix::validate_secrets_services(fleet_root, &secrets_nix)?;
     }
+
+    // Held for the whole `agenix --rekey` run so a concurrent `rocky up` or
+    // `rocky secret new`/edit against this same environment can't
+    // interleave writes to keys.nix/secrets.nix/*.age.
+    let mut env_lock = EnvLock::open(&env_dir)?;
+    let _lock_guard = env_lock.acquire()?;
 
     crypto::rekey(&secrets_dir, args.identity.as_deref())
         .await
