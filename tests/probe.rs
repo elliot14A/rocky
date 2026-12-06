@@ -6,7 +6,8 @@ use rocky::ssh::{build_probe_args, is_tailscale_online, probe_tailscale_connecti
 #[tokio::test]
 async fn test_probe_fails_on_unreachable_target() {
     let kh = Path::new("/tmp/nonexistent-known_hosts");
-    let res = probe_tailscale_connectivity("prod", "edge", "", "127.0.0.1", 65534, None, kh, 1).await;
+    let res =
+        probe_tailscale_connectivity("prod", "edge", "", "127.0.0.1", 65534, None, kh, 1).await;
     assert!(res.is_err(), "probe should fail on unreachable port");
     let err = res.unwrap_err();
     match err {
@@ -29,7 +30,9 @@ async fn test_probe_fails_on_unreachable_target() {
 #[tokio::test]
 async fn test_probe_rejects_invalid_host_name() {
     let kh = Path::new("/tmp/nonexistent-known_hosts");
-    let res = probe_tailscale_connectivity("prod", "../../etc/passwd", "", "127.0.0.1", 22, None, kh, 1).await;
+    let res =
+        probe_tailscale_connectivity("prod", "../../etc/passwd", "", "127.0.0.1", 22, None, kh, 1)
+            .await;
     assert!(res.is_err());
     match res.unwrap_err() {
         RockyError::InvalidName { kind, name } => {
@@ -43,7 +46,9 @@ async fn test_probe_rejects_invalid_host_name() {
 #[tokio::test]
 async fn test_probe_rejects_invalid_environment_name() {
     let kh = Path::new("/tmp/nonexistent-known_hosts");
-    let res = probe_tailscale_connectivity("../../etc/passwd", "edge", "", "127.0.0.1", 22, None, kh, 1).await;
+    let res =
+        probe_tailscale_connectivity("../../etc/passwd", "edge", "", "127.0.0.1", 22, None, kh, 1)
+            .await;
     assert!(res.is_err());
     match res.unwrap_err() {
         RockyError::InvalidName { kind, name } => {

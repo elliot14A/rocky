@@ -16,9 +16,7 @@ pub use fleet::{
     resolve_secrets_dir, with_fleet, HostServiceConfig,
 };
 pub use fmt::fmt;
-pub use keys::{
-    extract_host_public_keys, extract_public_keys, insert_host_key, register_host_key,
-};
+pub use keys::{extract_host_public_keys, extract_public_keys, insert_host_key, register_host_key};
 pub use plan::{build_plan, format_plan, DeployItem, FleetPlan, InstallItem};
 pub use secret::{
     extract_secret_recipient_services, extract_secrets_service_refs, insert_secret_entry,

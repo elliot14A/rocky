@@ -286,11 +286,8 @@ pub async fn resolve_domain(fleet_root: &Path, env: &str) -> Result<String> {
     let fleet_nix_str = fleet_nix.to_string_lossy();
     let expr = "{ fleetNix, envName }: let f = import (toString fleetNix); in f.settings.domain or \"${envName}.rocky.internal\"";
 
-    let raw = crate::nix::eval_with_args(
-        expr,
-        &[("fleetNix", &fleet_nix_str), ("envName", env)],
-    )
-    .await?;
+    let raw =
+        crate::nix::eval_with_args(expr, &[("fleetNix", &fleet_nix_str), ("envName", env)]).await?;
     let trimmed = raw.trim().trim_matches('"').trim();
 
     let domain = if trimmed == "null" || trimmed.is_empty() {
@@ -455,9 +452,7 @@ pub async fn mesh_join(server: &str, authkey: &str, force_reauth: bool) -> Resul
         .prefix("rocky-key-")
         .suffix(".tmp")
         .tempfile_in(&temp_dir)
-        .context(IoSnafu {
-            path: temp_dir,
-        })?;
+        .context(IoSnafu { path: temp_dir })?;
 
     #[cfg(unix)]
     {

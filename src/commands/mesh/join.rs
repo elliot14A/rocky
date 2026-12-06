@@ -40,7 +40,11 @@ pub struct JoinArgs {
     )]
     pub authkey_stdin: bool,
 
-    #[arg(short = 'i', long, help = "Path to SSH private key identity file for decrypting secrets")]
+    #[arg(
+        short = 'i',
+        long,
+        help = "Path to SSH private key identity file for decrypting secrets"
+    )]
     pub identity: Option<PathBuf>,
 
     #[arg(long, help = "Override login server URL")]
@@ -90,11 +94,9 @@ async fn execute(args: JoinArgs, fleet_root: &Path) -> Result<()> {
     ui::info(format!("Resolving mesh authentication for '{env_name}'..."));
     let stdin_authkey = if args.authkey_stdin {
         let mut buf = String::new();
-        io::stdin()
-            .read_to_string(&mut buf)
-            .context(IoSnafu {
-                path: PathBuf::from("stdin"),
-            })?;
+        io::stdin().read_to_string(&mut buf).context(IoSnafu {
+            path: PathBuf::from("stdin"),
+        })?;
         let trimmed = buf.trim().to_string();
         if trimmed.is_empty() {
             return MeshSnafu {

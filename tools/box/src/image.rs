@@ -603,9 +603,10 @@ mod tests {
         let file = temp.path().join("sample.bin");
         std::fs::write(&file, b"rocky-test").unwrap();
 
-        let expected = rocky::process::exec("sha256sum", [&file.to_string_lossy().to_string()], None)
-            .await
-            .unwrap();
+        let expected =
+            rocky::process::exec("sha256sum", [&file.to_string_lossy().to_string()], None)
+                .await
+                .unwrap();
         let hex = expected.split_whitespace().next().unwrap();
 
         assert!(verify_sha256(&file, hex).await.is_ok());

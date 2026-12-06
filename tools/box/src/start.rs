@@ -566,9 +566,7 @@ mod tests {
         assert!(args.contains(&"/tmp/vmlinuz-virt".to_string()));
         assert!(args.contains(&"-initrd".to_string()));
         assert!(args.contains(&"/tmp/initramfs-virt".to_string()));
-        assert!(args
-            .iter()
-            .any(|a| a.contains("kexec_load_disabled=0")));
+        assert!(args.iter().any(|a| a.contains("kexec_load_disabled=0")));
         // Direct kernel boot bypasses the ISO's own bootloader entirely.
         assert!(!args.contains(&"-boot".to_string()));
     }

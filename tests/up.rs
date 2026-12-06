@@ -333,8 +333,11 @@ fn test_rollback_restores_keys_nix_when_reconcile_partial_install_keys_fails() {
     // Force reconcile_partial_install_keys to fail (invalid host name
     // fails validate_name inside insert_host_key), mirroring any fallible
     // rewrite that could occur on a real partial-install failure.
-    let result =
-        up::reconcile_partial_install_keys(&keys_path, Some(original), &[("../evil", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI1 evil")]);
+    let result = up::reconcile_partial_install_keys(
+        &keys_path,
+        Some(original),
+        &[("../evil", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI1 evil")],
+    );
     assert!(result.is_err());
 
     // Mirror the fixed ordering in `install_hosts`: `rollback.commit()`
