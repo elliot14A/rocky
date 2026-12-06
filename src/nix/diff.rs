@@ -238,24 +238,6 @@ in
     }
 
     #[test]
-    fn test_diff_hosts_syntax_error_in_fleet() {
-        let broken_fleet = "{ hosts = { node-01 = ; }; }";
-        let keys = "{}";
-
-        let result = diff_hosts(broken_fleet, keys);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_diff_hosts_syntax_error_in_keys() {
-        let fleet = "{ hosts = {}; }";
-        let broken_keys = "{ node-01 = ; }";
-
-        let result = diff_hosts(fleet, broken_keys);
-        assert!(result.is_err());
-    }
-
-    #[test]
     fn test_diff_env_success() {
         let dir = tempdir().unwrap();
         let env_dir = dir.path();

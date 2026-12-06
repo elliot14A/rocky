@@ -31,6 +31,12 @@ pub enum BoxError {
     #[snafu(display("Custom ISO not found at '{}'", path.display()))]
     IsoNotFound { path: PathBuf },
 
+    #[snafu(display(
+        "Expected '{}' to exist after extracting it from the Alpine ISO, but it is missing",
+        path.display()
+    ))]
+    KernelExtraction { path: PathBuf },
+
     #[snafu(display("Port {port} is already in use by another process"))]
     PortInUse { port: u16 },
 

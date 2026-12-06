@@ -141,6 +141,14 @@ let
             hostPort = basePort + i;
             protocol = "tcp";
           }) replicas
+        else if name == "caddy" && replicas > 0 then
+          map (port: {
+            owner = "service 'caddy'";
+            serviceName = "caddy";
+            hostIp = "0.0.0.0";
+            hostPort = port;
+            protocol = "tcp";
+          }) [ 80 443 ]
         else
           [ ]
       ) services

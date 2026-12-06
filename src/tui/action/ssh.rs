@@ -29,10 +29,17 @@ pub async fn prepare_ssh_args(
     let mesh_node = format!("{env_name}-{host_name}");
     let resolved_addr = resolve_target_address(&mesh_node, &domain).await;
     let identity = resolve_identity_key(identity_arg)?;
+    let known_hosts = crate::ssh::sync_pinned_known_hosts(
+        fleet_root,
+        env_name,
+        host_name,
+        &[(&resolved_addr, 22), (&mesh_node, 22)],
+    )?;
     Ok(build_ssh_args(
         identity.as_deref(),
         &resolved_addr,
         ROCKY_USER,
+        &known_hosts,
         &[],
     ))
 }

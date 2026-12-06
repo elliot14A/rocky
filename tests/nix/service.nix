@@ -474,6 +474,80 @@ let
         api-proxy = { ports = [ "8080:8080" ]; };
       };
     }) != null;
+
+  evalConfig = import (<nixpkgs> + "/nixos/lib/eval-config.nix");
+
+  sandboxingModuleEval = evalConfig {
+    system = "x86_64-linux";
+    modules = [
+      {
+        fileSystems."/" = {
+          device = "/dev/sda1";
+          fsType = "ext4";
+        };
+        system.stateVersion = "25.05";
+        systemd.services =
+          (helpers.replicateService {
+            service = "single-api";
+            basePort = 8000;
+            mkUnit =
+              { port, ... }:
+              {
+                serviceConfig.ExecStart = "/bin/api";
+                environment.PORT = toString port;
+              };
+          })
+          // (helpers.replicateService {
+            service = "plain-string-service";
+            basePort = 4000;
+            mkUnit =
+              { port, ... }:
+              {
+                serviceConfig = {
+                  ExecStart = "/bin/plain";
+                  DynamicUser = lib.mkForce false;
+                };
+                environment.PORT = toString port;
+              };
+          });
+      }
+    ];
+  };
+
+  resolvedDefaultSc = sandboxingModuleEval.config.systemd.services."single-api".serviceConfig;
+  resolvedForcedSc = sandboxingModuleEval.config.systemd.services."plain-string-service".serviceConfig;
+
+  assertSandboxingDefaultsInjected =
+    (resolvedDefaultSc.DynamicUser == true)
+    && (resolvedDefaultSc.ProtectSystem == "strict")
+    && (resolvedDefaultSc.ProtectHome == true)
+    && (resolvedDefaultSc.PrivateTmp == true)
+    && (resolvedDefaultSc.CapabilityBoundingSet == "")
+    && (resolvedDefaultSc.NoNewPrivileges == true);
+
+  assertSandboxingOverridableWithMkForce =
+    (resolvedForcedSc.DynamicUser == false)
+    && (resolvedForcedSc.ProtectSystem == "strict");
+
+  caddyServiceCollision = portsLib.validateHostServices {
+    caddy = { replicas = 1; };
+    web = { replicas = 1; basePort = 80; };
+  };
+
+  assertCaddyServicePortCollisionDetected =
+    caddyServiceCollision != null && caddyServiceCollision.port == 80;
+
+  caddyContainerCollision = portsLib.validateAllPorts {
+    services = {
+      caddy = { replicas = 1; };
+    };
+    containers = {
+      nginx = { ports = [ "443:8443" ]; };
+    };
+  };
+
+  assertCaddyContainerPortCollisionDetected =
+    caddyContainerCollision != null && caddyContainerCollision.port == 443;
 in
 assert assertSingleServiceName;
 assert assertSingleServiceCount;
@@ -537,6 +611,10 @@ assert assertNormalizeNullInList;
 assert assertValidateRawServiceList;
 assert assertCrossWorkloadReplicaWhitelisted;
 assert assertCrossWorkloadDistinctContainerPrefixDetected;
+assert assertSandboxingDefaultsInjected;
+assert assertSandboxingOverridableWithMkForce;
+assert assertCaddyServicePortCollisionDetected;
+assert assertCaddyContainerPortCollisionDetected;
 {
   passed = true;
 }

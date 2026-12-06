@@ -213,6 +213,7 @@ pub fn build_qemu_args(
     port: u16,
     iso_path: Option<&Path>,
     seed_dir: Option<&Path>,
+    kernel_initrd: Option<(&Path, &Path)>,
 ) -> Vec<String> {
     let mut args = vec![
         "-m".to_string(),
@@ -251,8 +252,26 @@ pub fn build_qemu_args(
     if let Some(iso) = iso_path {
         args.push("-cdrom".to_string());
         args.push(iso.display().to_string());
-        args.push("-boot".to_string());
-        args.push("order=cd,once=d".to_string());
+
+        match kernel_initrd {
+            Some((kernel, initrd)) => {
+                // Boot the kernel/initrd directly so we can inject
+                // `kexec_load_disabled=0` on the command line; the ISO's own
+                // bootloader (syslinux/grub) offers no way to do this. The
+                // `-cdrom` above stays attached so the initramfs can still
+                // find and mount the Alpine boot media (apkovl, squashfs).
+                args.push("-kernel".to_string());
+                args.push(kernel.display().to_string());
+                args.push("-initrd".to_string());
+                args.push(initrd.display().to_string());
+                args.push("-append".to_string());
+                args.push(image::ALPINE_KERNEL_APPEND.to_string());
+            }
+            None => {
+                args.push("-boot".to_string());
+                args.push("order=cd,once=d".to_string());
+            }
+        }
 
         if let Some(seed) = seed_dir {
             args.push("-drive".to_string());
@@ -302,8 +321,8 @@ pub async fn start_box(args: &StartArgs) -> Result<()> {
 
     let is_installed = !args.rescue && is_disk_installed(&disk_path)?;
 
-    let (iso_path, seed_dir, identity_path) = if is_installed {
-        (None, None, None)
+    let (iso_path, seed_dir, identity_path, kernel_initrd) = if is_installed {
+        (None, None, None, None)
     } else {
         let iso = image::ensure_alpine_iso(args.iso.as_deref()).await?;
         let seed = b_dir.join("seed");
@@ -315,14 +334,19 @@ pub async fn start_box(args: &StartArgs) -> Result<()> {
             args.ssh_key.as_deref(),
         )
         .await?;
-        (Some(iso), Some(seed), ident)
+        let kernel_initrd = image::ensure_alpine_kernel_and_initrd(&iso).await?;
+        (Some(iso), Some(seed), ident, Some(kernel_initrd))
     };
+    let kernel_initrd_ref = kernel_initrd
+        .as_ref()
+        .map(|(kernel, initrd)| (kernel.as_path(), initrd.as_path()));
 
     let qemu_args = build_qemu_args(
         &disk_path,
         args.port,
         iso_path.as_deref(),
         seed_dir.as_deref(),
+        kernel_initrd_ref,
     );
 
     let mut cmd = Command::new("qemu-system-x86_64");
@@ -335,6 +359,7 @@ pub async fn start_box(args: &StartArgs) -> Result<()> {
             args.port,
             iso_path.as_deref(),
             seed_dir.as_deref(),
+            kernel_initrd_ref,
         );
         if let Some(pos) = qemu_args.iter().position(|a| a == "-nographic") {
             qemu_args.remove(pos);
@@ -471,7 +496,7 @@ mod tests {
         let disk = Path::new("/tmp/test.raw");
         let iso = Path::new("/tmp/alpine.iso");
         let seed = Path::new("/tmp/seed");
-        let args = build_qemu_args(disk, 2222, Some(iso), Some(seed));
+        let args = build_qemu_args(disk, 2222, Some(iso), Some(seed), None);
 
         assert!(args.contains(&"-m".to_string()));
         assert!(args.contains(&"2048".to_string()));
@@ -483,12 +508,37 @@ mod tests {
             .any(|a| a.contains("file=fat:ro:/tmp/seed,format=raw,if=virtio,read-only=on")));
         assert!(args.contains(&"-cdrom".to_string()));
         assert!(args.contains(&"/tmp/alpine.iso".to_string()));
+        assert!(args.contains(&"-boot".to_string()));
+        assert!(args.contains(&"order=cd,once=d".to_string()));
+        assert!(!args.contains(&"-kernel".to_string()));
+    }
+
+    #[test]
+    fn test_build_qemu_args_rescue_mode_with_kernel_boots_direct_and_disables_kexec_lock() {
+        let disk = Path::new("/tmp/test.raw");
+        let iso = Path::new("/tmp/alpine.iso");
+        let seed = Path::new("/tmp/seed");
+        let kernel = Path::new("/tmp/vmlinuz-virt");
+        let initrd = Path::new("/tmp/initramfs-virt");
+        let args = build_qemu_args(disk, 2222, Some(iso), Some(seed), Some((kernel, initrd)));
+
+        assert!(args.contains(&"-cdrom".to_string()));
+        assert!(args.contains(&"/tmp/alpine.iso".to_string()));
+        assert!(args.contains(&"-kernel".to_string()));
+        assert!(args.contains(&"/tmp/vmlinuz-virt".to_string()));
+        assert!(args.contains(&"-initrd".to_string()));
+        assert!(args.contains(&"/tmp/initramfs-virt".to_string()));
+        assert!(args
+            .iter()
+            .any(|a| a.contains("kexec_load_disabled=0")));
+        // Direct kernel boot bypasses the ISO's own bootloader entirely.
+        assert!(!args.contains(&"-boot".to_string()));
     }
 
     #[test]
     fn test_build_qemu_args_installed_mode() {
         let disk = Path::new("/tmp/test.raw");
-        let args = build_qemu_args(disk, 2222, None, None);
+        let args = build_qemu_args(disk, 2222, None, None, None);
 
         assert!(!args.contains(&"-cdrom".to_string()));
         assert!(!args.iter().any(|a| a.contains("file=fat:ro")));

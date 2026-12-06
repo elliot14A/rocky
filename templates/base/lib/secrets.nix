@@ -11,15 +11,25 @@ let
 
   servicesOn = host: normalize (fleet.hosts.${host}.services or [ ]);
 
+  hasDeclaredService =
+    service:
+    builtins.any (host: builtins.hasAttr service (servicesOn host)) allHostNames;
+
   hostsRunning =
     services:
-    builtins.filter (
-      host:
-      let
-        sOn = servicesOn host;
-      in
-      builtins.any (s: (builtins.hasAttr s sOn) && ((sOn.${s}.replicas or 1) > 0)) services
-    ) allHostNames;
+    let
+      unknown = builtins.filter (s: !(hasDeclaredService s)) services;
+    in
+    if unknown != [ ] then
+      throw "secrets.nix: unknown service(s) referenced in recipientsFor: ${builtins.concatStringsSep ", " unknown}"
+    else
+      builtins.filter (
+        host:
+        let
+          sOn = servicesOn host;
+        in
+        builtins.any (s: (builtins.hasAttr s sOn) && ((sOn.${s}.replicas or 1) > 0)) services
+      ) allHostNames;
 
   # A host gets an SSH key only after nixos-anywhere has installed it. Until
   # then it is not an age recipient: secrets stay operator-only, and a later

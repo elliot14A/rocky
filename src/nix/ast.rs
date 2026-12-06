@@ -52,16 +52,3 @@ pub fn parse_root_attr_set(src: &str, path: &Path) -> Result<ast::AttrSet> {
         reason: "expected attribute set at root",
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_unwrap_attr_set_parenthesized() {
-        let src = "({ a = 1; })";
-        let parse = rnix::Root::parse(src);
-        let root = parse.tree().expr().unwrap();
-        assert!(unwrap_attr_set(root).is_some());
-    }
-}

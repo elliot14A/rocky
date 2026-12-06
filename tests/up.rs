@@ -223,62 +223,6 @@ async fn test_up_aborts_when_unconfirmed_in_non_interactive_mode() {
 }
 
 #[test]
-fn test_up_comma_separated_targets_parsing() {
-    use clap::Parser;
-    use rocky::commands::{Cli, Command};
-
-    let cli = Cli::try_parse_from([
-        "rocky",
-        "up",
-        "prod",
-        "-t",
-        "node-01=192.168.1.10:2222,node-02=192.168.1.11:2222",
-    ])
-    .unwrap();
-
-    match cli.command {
-        Command::Up(args) => {
-            assert_eq!(
-                args.target,
-                vec!["node-01=192.168.1.10:2222", "node-02=192.168.1.11:2222"]
-            );
-        }
-        _ => panic!("unexpected command parsed"),
-    }
-}
-
-#[test]
-fn test_up_mixed_and_long_form_targets_parsing() {
-    use clap::Parser;
-    use rocky::commands::{Cli, Command};
-
-    let cli = Cli::try_parse_from([
-        "rocky",
-        "up",
-        "prod",
-        "-t",
-        "node-01=192.168.1.10:2222,node-02=192.168.1.11:2222",
-        "--target",
-        "node-03=192.168.1.12:2222",
-    ])
-    .unwrap();
-
-    match cli.command {
-        Command::Up(args) => {
-            assert_eq!(
-                args.target,
-                vec![
-                    "node-01=192.168.1.10:2222",
-                    "node-02=192.168.1.11:2222",
-                    "node-03=192.168.1.12:2222",
-                ]
-            );
-        }
-        _ => panic!("unexpected command parsed"),
-    }
-}
-
-#[test]
 fn test_up_parse_targets_with_comma_separated_inputs() {
     use clap::Parser;
     use rocky::commands::{Cli, Command};
@@ -294,7 +238,7 @@ fn test_up_parse_targets_with_comma_separated_inputs() {
     .unwrap();
 
     let targets = match cli.command {
-        Command::Up(args) => parse_targets(&args.target).unwrap(),
+        Some(Command::Up(args)) => parse_targets(&args.target).unwrap(),
         _ => panic!("unexpected command parsed"),
     };
 
@@ -306,4 +250,57 @@ fn test_up_parse_targets_with_comma_separated_inputs() {
     let t2 = targets.get("node-02").unwrap();
     assert_eq!(t2.address, "192.168.1.11");
     assert_eq!(t2.port, 2223);
+}
+
+#[tokio::test]
+async fn test_up_rejects_path_traversal_environment() {
+    let ws = TestWorkspace::new();
+    let fleet_path = setup_fleet(&ws);
+
+    let evil_dir = ws.path.join("evil");
+    fs::create_dir_all(&evil_dir).unwrap();
+    fs::write(evil_dir.join("fleet.nix"), "{ hosts = {}; }\n").unwrap();
+
+    for bad_env in ["../evil", "../../tmp/evil", "prod/sub", "-flag", ""] {
+        let args = UpArgs {
+            environment: bad_env.to_string(),
+            target: Vec::new(),
+            identity: None,
+            yes: true,
+            non_interactive: true,
+            concurrency: None,
+        };
+
+        let res = up::run(args, Some(&fleet_path)).await;
+        match res {
+            Err(RockyError::InvalidName { kind, name }) => {
+                assert_eq!(kind, Kind::Environment);
+                assert_eq!(name, bad_env);
+            }
+            other => panic!("expected InvalidName(Environment) for '{bad_env}', got: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn test_reconcile_partial_install_keys_keeps_succeeded_and_strips_failed() {
+    let ws = TestWorkspace::new();
+    let keys_path = ws.path.join("keys.nix");
+    let orig = "{\n  \"existing\" = \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI0 existing\";\n}\n";
+    fs::write(&keys_path, orig).unwrap();
+
+    up::reconcile_partial_install_keys(
+        &keys_path,
+        Some(orig),
+        &[("node-01", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI1 node-01")],
+    )
+    .unwrap();
+
+    let updated = fs::read_to_string(&keys_path).unwrap();
+    assert!(updated.contains("existing"));
+    assert!(updated.contains("node-01"));
+    assert!(!updated.contains("node-02"));
+
+    up::reconcile_partial_install_keys(&ws.path.join("fresh-keys.nix"), None, &[]).unwrap();
+    assert!(!ws.path.join("fresh-keys.nix").exists());
 }

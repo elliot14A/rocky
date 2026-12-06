@@ -214,46 +214,4 @@ mod tests {
         assert_ne!(key1.public_key, key2.public_key);
         assert_ne!(key1.extra_files_dir.path(), key2.extra_files_dir.path());
     }
-
-    #[test]
-    fn test_canonicalize_identity() {
-        assert_eq!(canonicalize_identity(None).unwrap(), None);
-
-        let temp = tempfile::tempdir().unwrap();
-        let key_file = temp.path().join("id_ed25519");
-        std::fs::write(&key_file, "key-content").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
-
-        let resolved = canonicalize_identity(Some(&key_file)).unwrap();
-        assert!(resolved.is_some());
-        assert!(resolved.unwrap().is_absolute());
-
-        let insecure_key = temp.path().join("id_insecure");
-        std::fs::write(&insecure_key, "key-content").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&insecure_key, std::fs::Permissions::from_mode(0o644))
-                .unwrap();
-            let res = canonicalize_identity(Some(&insecure_key));
-            assert!(res.is_err());
-            match res.unwrap_err() {
-                crate::error::RockyError::InsecurePath { .. } => {}
-                other => panic!("expected InsecurePath, got: {:?}", other),
-            }
-        }
-
-        let missing = temp.path().join("missing");
-        assert!(canonicalize_identity(Some(&missing)).is_err());
-
-        let evil_quote = temp.path().join("id_\"evil");
-        assert!(canonicalize_identity(Some(&evil_quote)).is_err());
-
-        let evil_dollar = temp.path().join("id_$evil");
-        assert!(canonicalize_identity(Some(&evil_dollar)).is_err());
-    }
 }

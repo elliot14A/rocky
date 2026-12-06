@@ -4,13 +4,13 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
 
-    deploy-rs.url = "github:serokell/deploy-rs";
+    deploy-rs.url = "github:serokell/deploy-rs/1cec0527bd09074bbee6d4461900ce5d58267217";
     deploy-rs.inputs.nixpkgs.follows = "nixpkgs";
 
-    disko.url = "github:nix-community/disko";
+    disko.url = "github:nix-community/disko/cedd626e11b635470fa6f9fdb8ad79b0075dd7f9";
     disko.inputs.nixpkgs.follows = "nixpkgs";
 
-    agenix.url = "github:ryantm/agenix";
+    agenix.url = "github:ryantm/agenix/5e5b88a0c8e56f291a108c2fe9934054d9745b2e";
     agenix.inputs.nixpkgs.follows = "nixpkgs";
   };
 

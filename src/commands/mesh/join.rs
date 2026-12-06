@@ -1,11 +1,13 @@
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use clap::Args;
 
-use crate::error::Result;
+use crate::error::{IoSnafu, MeshSnafu, Result};
 use crate::nix::with_fleet;
 use crate::process::mesh;
 use crate::ui;
+use snafu::ResultExt;
 
 #[derive(Args, Debug, Clone, Default)]
 pub struct JoinArgs {
@@ -24,14 +26,21 @@ pub struct JoinArgs {
     )]
     pub env_flag: Option<String>,
 
-    #[arg(short, long, help = "Tailscale authkey for authentication")]
+    #[arg(
+        short,
+        long,
+        help = "DEPRECATED: exposes key in process cmdline; prefer --authkey-stdin or tailscale-authkey.age"
+    )]
     pub authkey: Option<String>,
 
     #[arg(
-        short = 'i',
         long,
-        help = "Path to SSH private key identity file for decrypting secrets"
+        conflicts_with = "authkey",
+        help = "Read Tailscale authkey from stdin"
     )]
+    pub authkey_stdin: bool,
+
+    #[arg(short = 'i', long, help = "Path to SSH private key identity file for decrypting secrets")]
     pub identity: Option<PathBuf>,
 
     #[arg(long, help = "Override login server URL")]
@@ -79,10 +88,35 @@ async fn execute(args: JoinArgs, fleet_root: &Path) -> Result<()> {
     };
 
     ui::info(format!("Resolving mesh authentication for '{env_name}'..."));
+    let stdin_authkey = if args.authkey_stdin {
+        let mut buf = String::new();
+        io::stdin()
+            .read_to_string(&mut buf)
+            .context(IoSnafu {
+                path: PathBuf::from("stdin"),
+            })?;
+        let trimmed = buf.trim().to_string();
+        if trimmed.is_empty() {
+            return MeshSnafu {
+                reason: "Authkey provided via --authkey-stdin is empty".to_string(),
+            }
+            .fail();
+        }
+        Some(trimmed)
+    } else {
+        if args.authkey.is_some() {
+            ui::warn(
+                "Passing --authkey on the command line exposes the key in process arguments; prefer --authkey-stdin or tailscale-authkey.age",
+            );
+        }
+        None
+    };
+
+    let explicit_key = stdin_authkey.as_deref().or(args.authkey.as_deref());
     let authkey = mesh::resolve_authkey(
         fleet_root,
         &env_name,
-        args.authkey.as_deref(),
+        explicit_key,
         args.identity.as_deref(),
     )
     .await?;

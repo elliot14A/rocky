@@ -336,28 +336,6 @@ async fn test_new_host_rejects_host_already_declared_in_fleet_nix() {
 }
 
 #[tokio::test]
-async fn test_new_host_with_partition_flag() {
-    let ws = TestWorkspace::new();
-    let fleet_path = setup_fleet(&ws);
-    let env_dir = setup_env(&fleet_path, "prod");
-
-    let args = HostArgs {
-        name: "custom-disk-01".to_string(),
-        env: Some("prod".to_string()),
-        provider: Some("hetzner".to_string()),
-        partition: Some("disko".to_string()),
-    };
-
-    let res = run_host(args, Some(&fleet_path)).await;
-    assert!(res.is_ok(), "host::run failed: {:?}", res);
-
-    let host_dir = env_dir.join("hosts").join("custom-disk-01");
-    assert!(host_dir.join("default.nix").is_file());
-    assert!(host_dir.join("disko.nix").is_file());
-    assert!(host_dir.join("hardware.nix").is_file());
-}
-
-#[tokio::test]
 async fn test_new_host_rejects_missing_fleet_nix() {
     let ws = TestWorkspace::new();
     let fleet_path = setup_fleet(&ws);

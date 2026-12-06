@@ -8,6 +8,7 @@ pub async fn execute(fleet_root: &Path, env_name: &str, identity: Option<&Path>)
         env: Some(env_name.to_string()),
         env_flag: None,
         authkey: None,
+        authkey_stdin: false,
         identity: identity.map(Path::to_path_buf),
         login_server: None,
         force_reauth: false,

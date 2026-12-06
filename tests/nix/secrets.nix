@@ -78,6 +78,8 @@ let
 
   assertTailscaleOmitUnkeyed003 = (builtins.length tailscaleAuthKeyRecipients) == 6; # alice + bob + 001 + 002 + 004 + 005
   assertPostgresOmitUnkeyed003 = (builtins.length postgresRecipients) == 3; # alice + bob + 001
+  assertUnknownServiceThrows =
+    !(builtins.tryEval (builtins.deepSeq (recipients.recipientsFor [ "postgre" ]) true)).success;
 in
 assert assertPostgresHasAlice;
 assert assertPostgresHasBob;
@@ -96,6 +98,7 @@ assert assertTailscaleHasAllOperators;
 assert assertTailscaleHasKeyedHosts;
 assert assertTailscaleOmitUnkeyed003;
 assert assertPostgresOmitUnkeyed003;
+assert assertUnknownServiceThrows;
 {
   passed = true;
 }

@@ -52,16 +52,26 @@ in
       let
         port = if actualBasePort != null then actualBasePort + i else null;
         userUnit = mkUnit { inherit index port name; };
+        hardeningDefaults = {
+          DynamicUser = lib.mkDefault true;
+          ProtectSystem = lib.mkDefault "strict";
+          ProtectHome = lib.mkDefault true;
+          PrivateTmp = lib.mkDefault true;
+          CapabilityBoundingSet = lib.mkDefault "";
+          NoNewPrivileges = lib.mkDefault true;
+        };
       in
       lib.nameValuePair name (
         userUnit
         // {
           restartTriggers = (toList (userUnit.restartTriggers or [ ])) ++ (toList secretHashes);
-          serviceConfig = (userUnit.serviceConfig or { }) // (
-            lib.optionalAttrs (envFiles != [ ] && envFiles != null) {
-              EnvironmentFile = (toList envFiles) ++ (toList (userUnit.serviceConfig.EnvironmentFile or [ ]));
-            }
-          );
+          serviceConfig =
+            hardeningDefaults
+            // (userUnit.serviceConfig or { })
+            // (lib.optionalAttrs (envFiles != [ ] && envFiles != null) {
+              EnvironmentFile =
+                (toList envFiles) ++ (toList (userUnit.serviceConfig.EnvironmentFile or [ ]));
+            });
         }
       )
     );

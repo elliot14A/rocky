@@ -7,11 +7,49 @@ use snafu::ResultExt;
 use tap::prelude::*;
 use tar::{Builder, Header};
 
-use crate::error::{IoSnafu, IsoNotFoundSnafu, Result};
+use crate::error::{IoSnafu, IsoNotFoundSnafu, KernelExtractionSnafu, Result};
 
 pub const DEFAULT_ALPINE_URL: &str =
     "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/alpine-virt-3.21.3-x86_64.iso";
 pub const DEFAULT_ALPINE_FILENAME: &str = "alpine-virt-3.21.3-x86_64.iso";
+pub const DEFAULT_ALPINE_SHA256: &str =
+    "f28171c35bbf623aa3cbaec4b8b29297f13095b892c1a283b15970f7eb490f2d";
+
+/// Kernel command line used when booting the Alpine rescue environment
+/// directly via QEMU's `-kernel`/`-initrd` instead of letting the ISO's
+/// bootloader (syslinux/grub) choose it.
+///
+/// `modules=...` and `quiet` mirror the ISO's own `boot/syslinux/syslinux.cfg`
+/// APPEND line so the initramfs still finds and mounts the attached `-cdrom`
+/// as boot media. `console=ttyS0,115200n8` preserves serial console output
+/// (normally injected implicitly by syslinux's `SERIAL 0 115200` directive).
+///
+/// `kexec_load_disabled=0` is the critical addition: Alpine's kernel carries
+/// an out-of-tree patch (`0003-kexec-add-kexec_load_disabled-boot-option.patch`)
+/// that hardcodes `kernel.kexec_load_disabled=1` at boot. That sysctl is a
+/// one-way latch (it can be set to 1 but never reset to 0 at runtime), so it
+/// must be disabled via this boot parameter before init runs or
+/// `nixos-anywhere`'s kexec phase fails with `kexec_load failed: Operation
+/// not permitted`.
+pub const ALPINE_KERNEL_APPEND: &str =
+    "modules=loop,squashfs,sd-mod,usb-storage quiet console=ttyS0,115200n8 kexec_load_disabled=0";
+
+pub async fn verify_sha256(path: &Path, expected_hex: &str) -> Result<()> {
+    let path_str = path.to_string_lossy().to_string();
+    let out = rocky::process::exec("sha256sum", [&path_str], None).await?;
+    let actual = out.split_whitespace().next().unwrap_or("");
+    if !actual.eq_ignore_ascii_case(expected_hex) {
+        return crate::error::InvalidParameterSnafu {
+            param: "iso-sha256",
+            reason: format!(
+                "SHA256 mismatch for '{}': expected {expected_hex}, got {actual}",
+                path.display()
+            ),
+        }
+        .fail();
+    }
+    Ok(())
+}
 
 pub fn cache_dir() -> Result<PathBuf> {
     std::env::var_os("XDG_CACHE_HOME")
@@ -71,6 +109,11 @@ pub async fn ensure_alpine_iso(custom_iso: Option<&Path>) -> Result<PathBuf> {
     .await
     .tap_err(|err| tracing::error!(%err, "curl download failed"))?;
 
+    if let Err(err) = verify_sha256(&temp_download, DEFAULT_ALPINE_SHA256).await {
+        let _ = std::fs::remove_file(&temp_download);
+        return Err(err);
+    }
+
     std::fs::rename(&temp_download, &iso_path)
         .context(IoSnafu { path: &iso_path })
         .tap_ok(|_| tracing::info!(path = %iso_path.display(), "cached alpine virtual iso"))
@@ -87,7 +130,7 @@ pub async fn ensure_alpine_kernel_and_initrd(iso_path: &Path) -> Result<(PathBuf
     if !kernel_path.exists() || !initrd_path.exists() {
         let iso_str = iso_path.to_string_lossy();
         let cache_str = format!("-o{}", cache.display());
-        let _ = rocky::process::exec(
+        rocky::process::exec(
             "7z",
             [
                 "e",
@@ -99,7 +142,21 @@ pub async fn ensure_alpine_kernel_and_initrd(iso_path: &Path) -> Result<(PathBuf
             ],
             None,
         )
-        .await;
+        .await
+        .tap_err(|err| tracing::error!(%err, iso = %iso_path.display(), "failed to extract alpine kernel/initrd from iso"))?;
+
+        if !kernel_path.exists() {
+            return KernelExtractionSnafu {
+                path: kernel_path.clone(),
+            }
+            .fail();
+        }
+        if !initrd_path.exists() {
+            return KernelExtractionSnafu {
+                path: initrd_path.clone(),
+            }
+            .fail();
+        }
     }
 
     Ok((kernel_path, initrd_path))
@@ -538,5 +595,25 @@ mod tests {
 
         let res = resolve_authorized_keys(&box_dir, Some(&empty_key)).await;
         assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_verify_sha256_accepts_match_and_rejects_mismatch() {
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("sample.bin");
+        std::fs::write(&file, b"rocky-test").unwrap();
+
+        let expected = rocky::process::exec("sha256sum", [&file.to_string_lossy().to_string()], None)
+            .await
+            .unwrap();
+        let hex = expected.split_whitespace().next().unwrap();
+
+        assert!(verify_sha256(&file, hex).await.is_ok());
+        assert!(verify_sha256(
+            &file,
+            "0000000000000000000000000000000000000000000000000000000000000000"
+        )
+        .await
+        .is_err());
     }
 }

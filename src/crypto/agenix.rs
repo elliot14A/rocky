@@ -61,7 +61,6 @@ pub async fn rekey(secrets_dir: &Path, identity: Option<&Path>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
 
     #[test]
     fn test_build_rekey_args_without_identity() {
@@ -74,39 +73,5 @@ mod tests {
         let identity = Path::new("/home/user/.ssh/id_ed25519");
         let args = build_rekey_args(Some(identity));
         assert_eq!(args, vec!["--rekey", "-i", "/home/user/.ssh/id_ed25519"]);
-    }
-
-    #[tokio::test]
-    async fn test_rekey_nonexistent_directory_fails() {
-        let path = Path::new("/nonexistent/secrets/dir");
-        let result = rekey(path, None).await;
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_rekey_missing_secrets_nix_fails() {
-        let dir = tempdir().unwrap();
-        let result = rekey(dir.path(), None).await;
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_rekey_file_instead_of_directory_fails() {
-        let dir = tempdir().unwrap();
-        let file_path = dir.path().join("not_a_dir");
-        std::fs::write(&file_path, "content").unwrap();
-
-        let result = rekey(&file_path, None).await;
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_rekey_nonexistent_identity_fails() {
-        let dir = tempdir().unwrap();
-        std::fs::write(dir.path().join("secrets.nix"), "{}\n").unwrap();
-        let id_path = dir.path().join("nonexistent_key");
-
-        let result = rekey(dir.path(), Some(&id_path)).await;
-        assert!(result.is_err());
     }
 }

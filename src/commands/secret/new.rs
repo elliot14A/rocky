@@ -2,9 +2,10 @@ use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use snafu::ensure;
 use tap::prelude::*;
 
-use crate::error::Result;
+use crate::error::{Result, TargetParseSnafu};
 use crate::{crypto, fs, nix, ui};
 
 #[derive(Args, Debug, Clone)]
@@ -21,7 +22,7 @@ pub struct NewArgs {
     pub service: Vec<String>,
 
     /// Scope secret to all hosts in the environment
-    #[arg(long)]
+    #[arg(long, conflicts_with = "service")]
     pub all_hosts: bool,
 
     /// Read secret plaintext content from a file
@@ -41,6 +42,14 @@ pub async fn run(args: NewArgs, target: Option<&Path>) -> Result<()> {
 }
 
 async fn execute(args: NewArgs, fleet_root: &Path) -> Result<()> {
+    ensure!(
+        !args.all_hosts || args.service.is_empty(),
+        TargetParseSnafu {
+            raw: "--all-hosts".to_string(),
+            reason: "--all-hosts cannot be combined with -s/--service".to_string(),
+        }
+    );
+
     let (env_name, env_dir) = nix::resolve_environment(fleet_root, args.env.as_deref())?;
 
     let content = if let Some(path) = &args.from_file {

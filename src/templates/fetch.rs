@@ -3,10 +3,43 @@ use std::path::Path;
 use snafu::ResultExt;
 use tempfile::tempdir;
 
-use super::REPO;
-use crate::error::{IoSnafu, Kind, NotFoundSnafu, Result, TargetNotEmptySnafu};
+use super::{REPO, REPO_REV};
+use crate::error::{InsecurePathSnafu, IoSnafu, Kind, NotFoundSnafu, Result, TargetNotEmptySnafu};
 use crate::validate::validate_name;
 use crate::{fs, nix, process};
+
+pub(crate) fn verify_checked_out_revision(actual_head: &str, expected: &str) -> Result<()> {
+    let actual = actual_head.trim();
+    if actual.len() != 40
+        || !actual.chars().all(|c| c.is_ascii_hexdigit())
+        || actual != expected
+    {
+        return InsecurePathSnafu {
+            path: std::path::PathBuf::from(REPO),
+            reason: format!(
+                "checked-out template revision '{actual}' does not match pinned commit '{expected}'"
+            ),
+        }
+        .fail();
+    }
+    Ok(())
+}
+
+async fn fetch_pinned_repo(repo: &str, rev: &str, rel_path: &str, temp_dir: &Path) -> Result<()> {
+    process::exec("git", ["init"], Some(temp_dir)).await?;
+    process::exec("git", ["remote", "add", "origin", repo], Some(temp_dir)).await?;
+    process::exec("git", ["sparse-checkout", "set", "--", rel_path], Some(temp_dir)).await?;
+    process::exec(
+        "git",
+        ["fetch", "--depth", "1", "--filter=blob:none", "origin", rev],
+        Some(temp_dir),
+    )
+    .await?;
+    process::exec("git", ["checkout", "FETCH_HEAD"], Some(temp_dir)).await?;
+
+    let actual_head = process::exec("git", ["rev-parse", "HEAD"], Some(temp_dir)).await?;
+    verify_checked_out_revision(&actual_head, rev)
+}
 
 async fn fetch_git_path(
     rel_path: &str,
@@ -46,34 +79,14 @@ async fn fetch_git_path(
         }
     }
 
-    tracing::info!(path = %rel_path, target = %target.display(), "fetching template from origin");
+    tracing::info!(path = %rel_path, rev = REPO_REV, target = %target.display(), "fetching pinned template from origin");
 
     let temp_workspace = tempdir().context(IoSnafu {
         path: std::env::temp_dir(),
     })?;
     let temp_dir = temp_workspace.path();
 
-    process::exec(
-        "git",
-        [
-            std::ffi::OsStr::new("clone"),
-            std::ffi::OsStr::new("--depth"),
-            std::ffi::OsStr::new("1"),
-            std::ffi::OsStr::new("--filter=blob:none"),
-            std::ffi::OsStr::new("--sparse"),
-            std::ffi::OsStr::new(REPO),
-            temp_dir.as_os_str(),
-        ],
-        None,
-    )
-    .await?;
-
-    process::exec(
-        "git",
-        ["sparse-checkout", "set", "--", rel_path],
-        Some(temp_dir),
-    )
-    .await?;
+    fetch_pinned_repo(REPO, REPO_REV, rel_path, temp_dir).await?;
 
     let src = temp_dir.join(rel_path);
     if !src.exists() {
@@ -181,5 +194,61 @@ mod tests {
         assert!(!is_valid_name("--help"));
         assert!(!is_valid_name("temp/late"));
         assert!(!is_valid_name("temp\\late"));
+    }
+
+    #[test]
+    fn test_repo_rev_is_pinned_sha_and_verified() {
+        assert_eq!(REPO_REV.len(), 40);
+        assert!(REPO_REV.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(verify_checked_out_revision(REPO_REV, REPO_REV).is_ok());
+        assert!(verify_checked_out_revision(
+            "0000000000000000000000000000000000000000",
+            REPO_REV
+        )
+        .is_err());
+        assert!(verify_checked_out_revision("main", REPO_REV).is_err());
+    }
+
+    #[tokio::test]
+    async fn test_fetch_pinned_repo_verifies_commit_and_rejects_mismatch() {
+        let origin = tempdir().unwrap();
+        let origin_path = origin.path();
+        std::fs::create_dir_all(origin_path.join("templates/base")).unwrap();
+        std::fs::write(origin_path.join("templates/base/flake.nix"), "{ }\n").unwrap();
+
+        process::exec("git", ["init"], Some(origin_path)).await.unwrap();
+        process::exec("git", ["config", "user.email", "test@example.com"], Some(origin_path))
+            .await
+            .unwrap();
+        process::exec("git", ["config", "user.name", "Test"], Some(origin_path))
+            .await
+            .unwrap();
+        process::exec("git", ["add", "."], Some(origin_path)).await.unwrap();
+        process::exec("git", ["commit", "-m", "init"], Some(origin_path))
+            .await
+            .unwrap();
+
+        let rev = process::exec("git", ["rev-parse", "HEAD"], Some(origin_path))
+            .await
+            .unwrap()
+            .trim()
+            .to_string();
+        let file_url = format!("file://{}", origin_path.display());
+
+        let dest = tempdir().unwrap();
+        fetch_pinned_repo(&file_url, &rev, "templates/base", dest.path())
+            .await
+            .unwrap();
+        assert!(dest.path().join("templates/base/flake.nix").is_file());
+
+        let bad_dest = tempdir().unwrap();
+        let err = fetch_pinned_repo(
+            &file_url,
+            "0000000000000000000000000000000000000000",
+            "templates/base",
+            bad_dest.path(),
+        )
+        .await;
+        assert!(err.is_err());
     }
 }

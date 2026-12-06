@@ -52,16 +52,13 @@ pub async fn generate_mock_secrets(fleet_root: &Path) -> Result<Vec<PathBuf>> {
                 continue;
             }
 
-            let recipients = eval_secret_recipients(&secrets_dir, &valid_file_name)
-                .await
-                .unwrap_or_default();
+            let recipients = eval_secret_recipients(&secrets_dir, &valid_file_name).await?;
 
             if !recipients.is_empty() {
-                if let Ok(ciphertext) = age::encrypt(b"MOCK_SECRET=true\n", &recipients).await {
-                    fs::write_file_bytes(&secret_path, &ciphertext)?;
-                    mocked.push(secret_path);
-                    continue;
-                }
+                let ciphertext = age::encrypt(b"MOCK_SECRET=true\n", &recipients).await?;
+                fs::write_file_bytes(&secret_path, &ciphertext)?;
+                mocked.push(secret_path);
+                continue;
             }
 
             // Fallback mock age ciphertext
@@ -125,5 +122,27 @@ mod tests {
         assert_eq!(mocked.len(), 1);
         assert!(env_dir.join("valid.age").is_file());
         assert!(!fleet_root.join("evil.age").exists());
+    }
+
+    #[tokio::test]
+    async fn test_generate_mock_secrets_propagates_encryption_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let fleet_root = dir.path();
+        let env_dir = fleet_root.join("environments").join("prod");
+        std::fs::create_dir_all(&env_dir).unwrap();
+
+        let secrets_nix = env_dir.join("secrets.nix");
+        let content = r#"{
+  "bad-recipient.age".publicKeys = [ "not-a-valid-age-key" ];
+}
+"#;
+        std::fs::write(&secrets_nix, content).unwrap();
+
+        let res = generate_mock_secrets(fleet_root).await;
+        assert!(
+            res.is_err(),
+            "encryption error with non-empty recipients must propagate, not fall back to mock"
+        );
+        assert!(!env_dir.join("bad-recipient.age").exists());
     }
 }
