@@ -7,6 +7,9 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/elliot14A/rocky"
+homepage = "https://github.com/elliot14A/rocky"
 
 [workspace.dependencies]
 rocky = { path = "." }
@@ -36,6 +39,13 @@ fd-lock = "4.0.4"
 name = "rocky"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Opinionated NixOS fleet deployment tool"
+keywords = ["nixos", "deployment", "fleet", "tailscale", "infrastructure"]
+categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 snafu.workspace = true

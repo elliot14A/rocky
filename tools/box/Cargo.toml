@@ -2,6 +2,10 @@
 name = "rocky-box"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Local QEMU test-box runner for rocky NixOS fleets"
 
 [[bin]]
 name = "rocky-box"
