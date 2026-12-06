@@ -7,7 +7,13 @@ use rocky::commands::host::{self, new::HostArgs, HostArgs as CliHostArgs, HostCo
 use rocky::error::{Kind, RockyError};
 
 async fn run_host(args: HostArgs, target: Option<&std::path::Path>) -> rocky::error::Result<()> {
-    host::run(CliHostArgs { command: HostCommand::New(args) }, target).await
+    host::run(
+        CliHostArgs {
+            command: HostCommand::New(args),
+        },
+        target,
+    )
+    .await
 }
 
 #[tokio::test]
@@ -157,6 +163,34 @@ async fn test_new_host_rejects_invalid_name() {
         Err(RockyError::InvalidName { kind, name }) => {
             assert_eq!(kind, Kind::Host);
             assert_eq!(name, "../escape");
+        }
+        other => panic!("expected InvalidName, got {:?}", other),
+    }
+}
+
+#[tokio::test]
+async fn test_new_host_rejects_reserved_name_hostkeys() {
+    // Regression test: "hostKeys" is a magic sentinel attribute name used
+    // by keys.nix for the nested host-key container. A host actually
+    // registered under that name used to collide with the sentinel and
+    // could destroy every other host's registered SSH key. `rocky host
+    // new hostKeys` must be rejected outright.
+    let ws = TestWorkspace::new();
+    let fleet_path = setup_fleet(&ws);
+    setup_env(&fleet_path, "prod");
+
+    let args = HostArgs {
+        name: "hostKeys".to_string(),
+        env: Some("prod".to_string()),
+        provider: Some("hetzner".to_string()),
+        partition: None,
+    };
+
+    let res = run_host(args, Some(&fleet_path)).await;
+    match res {
+        Err(RockyError::InvalidName { kind, name }) => {
+            assert_eq!(kind, Kind::Host);
+            assert_eq!(name, "hostKeys");
         }
         other => panic!("expected InvalidName, got {:?}", other),
     }

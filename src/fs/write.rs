@@ -62,28 +62,36 @@ pub fn write_file_bytes_new(path: &Path, content: &[u8]) -> Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     ensure_safe_parent(parent)?;
 
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                AlreadyExistsSnafu {
-                    kind: Kind::Secret,
-                    name: path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| path.display().to_string()),
-                    path: path.to_path_buf(),
-                }
-                .build()
-            } else {
-                RockyError::Io {
-                    path: path.to_path_buf(),
-                    source: e,
-                }
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    // Match atomic_write's permissions (tempfile::Builder opens at 0600
+    // regardless of umask). Without this, a freshly-created secret ends
+    // up world/group-readable on any system with a standard umask (e.g.
+    // 022), inconsistent with every other write path for secrets.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    let mut file = options.open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            AlreadyExistsSnafu {
+                kind: Kind::Secret,
+                name: path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path.display().to_string()),
+                path: path.to_path_buf(),
             }
-        })?;
+            .build()
+        } else {
+            RockyError::Io {
+                path: path.to_path_buf(),
+                source: e,
+            }
+        }
+    })?;
 
     file.write_all(content).context(IoSnafu { path })?;
     file.flush().context(IoSnafu { path })?;
@@ -169,5 +177,37 @@ mod tests {
         let err = write_file_bytes_new(&target, b"second");
         assert!(matches!(err, Err(RockyError::AlreadyExists { .. })));
         assert_eq!(std::fs::read(&target).unwrap(), b"first");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_write_file_bytes_new_sets_0600_regardless_of_umask() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Force a permissive umask (022) for the duration of this test so
+        // the result can't accidentally pass due to a restrictive ambient
+        // umask already in effect on the test runner.
+        let prev_umask = unsafe { libc::umask(0o022) };
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("secret.age");
+        let result = write_file_bytes_new(&target, b"ciphertext");
+        unsafe {
+            libc::umask(prev_umask);
+        }
+        result.expect("write should succeed");
+
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "write_file_bytes_new must create secrets at 0600 regardless of umask, got {mode:o}"
+        );
+
+        // Must match write_file_bytes' (atomic_write's) permissions, since
+        // the same secret is later rewritten through that path by
+        // `rocky secret edit`.
+        let other = dir.path().join("secret-edited.age");
+        write_file_bytes(&other, b"ciphertext").unwrap();
+        let other_mode = std::fs::metadata(&other).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, other_mode);
     }
 }

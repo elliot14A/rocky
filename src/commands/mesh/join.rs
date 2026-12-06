@@ -11,7 +11,10 @@ use snafu::ResultExt;
 
 #[derive(Args, Debug, Clone, Default)]
 pub struct JoinArgs {
-    #[arg(value_name = "ENV", help = "Environment name to join (e.g. prod, staging)")]
+    #[arg(
+        value_name = "ENV",
+        help = "Environment name to join (e.g. prod, staging)"
+    )]
     pub env: Option<String>,
 
     #[arg(

@@ -56,6 +56,14 @@ pub fn build_ssh_args(
 
 pub const ROCKY_USER: &str = "rocky";
 
+/// The SSH port the *steady-state* NixOS system always listens on, per
+/// `templates/base/system/ssh.nix` (hardcoded, never configured otherwise).
+/// This is distinct from a rescue-environment port a caller may pass via
+/// `-t host=ip:port` during `rocky up` installation, which only applies to
+/// the ephemeral `nixos-anywhere` install session and never to the real
+/// system that boots afterward.
+pub const STEADY_STATE_SSH_PORT: u16 = 22;
+
 pub async fn execute_ssh(
     fleet_root: &Path,
     env: &str,

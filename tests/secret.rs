@@ -366,9 +366,9 @@ async fn test_secret_new_comma_separated_services_end_to_end() {
     .unwrap();
 
     let args = match cli.command {
-        Command::Secret(rocky::commands::secret::SecretArgs {
+        Some(Command::Secret(rocky::commands::secret::SecretArgs {
             command: rocky::commands::secret::SecretCommand::New(args),
-        }) => args,
+        })) => args,
         _ => panic!("unexpected command parsed"),
     };
 
@@ -429,9 +429,10 @@ async fn test_secret_list_success() {
     .await;
     assert!(res.is_ok());
 
-    let secrets_filtered = rocky::commands::secret::list::collect_secrets(&fleet_path, Some("prod"))
-        .await
-        .unwrap();
+    let secrets_filtered =
+        rocky::commands::secret::list::collect_secrets(&fleet_path, Some("prod"))
+            .await
+            .unwrap();
     assert_eq!(secrets_filtered.len(), 1);
     assert_eq!(secrets_filtered[0].name, "jwt.age");
 

@@ -106,7 +106,15 @@ pub fn insert_host_key(
             continue;
         };
 
-        if first_name == host_name && attrs.next().is_none() {
+        // Guard against collapsing the nested `hostKeys = { ... };` container:
+        // a host literally named "hostKeys" must never match this flat-entry
+        // branch when the existing entry's value is itself an attrset. Only
+        // treat it as a flat update when the existing value is a plain
+        // string (the only shape this function ever writes).
+        if first_name == host_name
+            && attrs.next().is_none()
+            && matches!(entry.value(), Some(ast::Expr::Str(_)))
+        {
             let range = entry.syntax().text_range();
             let start = usize::from(range.start());
             let end = usize::from(range.end());
@@ -273,31 +281,38 @@ pub fn extract_host_public_keys(
                 continue;
             }
 
-            if let Some(val_expr) = entry.value() {
-                if let Some(inner_set) = unwrap_attr_set(val_expr) {
-                    for inner_entry in inner_set.attrpath_values() {
-                        let Some(inner_path) = inner_entry.attrpath() else {
-                            continue;
-                        };
-                        let mut inner_attrs = inner_path.attrs();
-                        let Some(inner_first) = inner_attrs.next() else {
-                            continue;
-                        };
-                        if inner_attrs.next().is_none() {
-                            if let (Some(host), Some(ast::Expr::Str(s))) =
-                                (attr_to_name(&inner_first), inner_entry.value())
-                            {
-                                let text = s.to_string();
-                                let clean = text.trim().trim_matches('"').trim();
-                                if is_valid_public_key(clean) {
-                                    map.insert(host, clean.to_string());
+            // Only treat this as the nested-keys container sentinel if its
+            // value is actually an attrset. A host literally named
+            // "hostKeys" with a flat string value must fall through to the
+            // generic flat-entry handling below instead of being silently
+            // dropped.
+            if matches!(entry.value(), Some(ast::Expr::AttrSet(_))) {
+                if let Some(val_expr) = entry.value() {
+                    if let Some(inner_set) = unwrap_attr_set(val_expr) {
+                        for inner_entry in inner_set.attrpath_values() {
+                            let Some(inner_path) = inner_entry.attrpath() else {
+                                continue;
+                            };
+                            let mut inner_attrs = inner_path.attrs();
+                            let Some(inner_first) = inner_attrs.next() else {
+                                continue;
+                            };
+                            if inner_attrs.next().is_none() {
+                                if let (Some(host), Some(ast::Expr::Str(s))) =
+                                    (attr_to_name(&inner_first), inner_entry.value())
+                                {
+                                    let text = s.to_string();
+                                    let clean = text.trim().trim_matches('"').trim();
+                                    if is_valid_public_key(clean) {
+                                        map.insert(host, clean.to_string());
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                continue;
             }
-            continue;
         }
 
         if attrs.next().is_none() {
@@ -388,6 +403,35 @@ mod tests {
         assert!(updated.contains(r#""node-01" = "ssh-ed25519 NEW";"#));
         assert!(!updated.contains("ssh-ed25519 OLD"));
     }
+
+    #[test]
+    fn test_insert_host_key_rejects_host_named_hostkeys_end_to_end() {
+        // Regression test for the critical data-loss bug: a host literally
+        // named "hostKeys" used to collide with the nested
+        // `hostKeys = { ... };` container sentinel and collapse it into a
+        // single flat string, destroying every other host's registered
+        // key. `validate_name(Kind::Host, ...)` now rejects the name
+        // outright (defense-in-depth layer), so the call fails cleanly
+        // instead of corrupting `keys.nix`.
+        let content = r#"{
+  hostKeys = {
+    "node-01" = "ssh-ed25519 AAA1";
+    "node-02" = "ssh-ed25519 AAA2";
+  };
+}
+"#;
+        let path = Path::new("keys.nix");
+        let err = insert_host_key(content, "hostKeys", "ssh-ed25519 EVIL", path)
+            .expect_err("a host named 'hostKeys' must be rejected, not silently corrupt keys.nix");
+        match err {
+            crate::error::RockyError::InvalidName { kind, name } => {
+                assert_eq!(kind, Kind::Host);
+                assert_eq!(name, "hostKeys");
+            }
+            other => panic!("expected InvalidName, got: {other:?}"),
+        }
+    }
+
 
     #[test]
     fn test_insert_host_key_nested_host_keys() {
@@ -510,5 +554,27 @@ in
         );
         assert!(!map.contains_key("settings"));
         assert!(!map.contains_key("invalid"));
+    }
+
+    #[test]
+    fn test_extract_host_public_keys_flat_entry_named_hostkeys_is_not_dropped() {
+        // Regression test: a flat (non-container) entry literally named
+        // "hostKeys" must still be read as a normal host key, not silently
+        // dropped because its name collides with the nested-keys sentinel.
+        let content = r#"{
+  "hostKeys" = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI1 host-key:hostKeys";
+  "node-01" = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI2 host-key:node-01";
+}
+"#;
+        let map = extract_host_public_keys(content, Path::new("keys.nix")).unwrap();
+        assert_eq!(map.len(), 2);
+        assert_eq!(
+            map.get("hostKeys").map(String::as_str),
+            Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI1 host-key:hostKeys")
+        );
+        assert_eq!(
+            map.get("node-01").map(String::as_str),
+            Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI2 host-key:node-01")
+        );
     }
 }

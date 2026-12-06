@@ -57,6 +57,16 @@ fn test_nix_disko_swap_encryption_assertion() {
 }
 
 #[test]
+fn test_nix_baseline_rocky_trusted_user() {
+    eval_nix_test("tests/nix/baseline.nix");
+}
+
+#[test]
+fn test_nix_ssh_scoped_sudo() {
+    eval_nix_test("tests/nix/ssh.nix");
+}
+
+#[test]
 fn test_nix_mesh_syntax_evaluates() {
     let full_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/nix/mesh.nix");
     let output = Command::new("nix-instantiate")

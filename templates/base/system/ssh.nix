@@ -18,9 +18,25 @@ in
 
   users.users.rocky = {
     isNormalUser = true;
-    extraGroups = [ "wheel" ];
+    extraGroups = [ "systemd-journal" ];
     openssh.authorizedKeys.keys = builtins.attrValues keys;
   };
 
-  security.sudo.wheelNeedsPassword = false;
+  # rocky is not in wheel. It may only run, passwordlessly, the exact
+  # commands deploy-rs needs to activate a new system closure as root.
+  security.sudo.extraRules = [
+    {
+      users = [ "rocky" ];
+      commands = [
+        {
+          command = "/nix/store/*/activate-rs *";
+          options = [ "NOPASSWD" ];
+        }
+        {
+          command = "/run/current-system/sw/bin/rm /tmp/deploy-rs-canary-*";
+          options = [ "NOPASSWD" ];
+        }
+      ];
+    }
+  ];
 }

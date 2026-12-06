@@ -14,7 +14,7 @@ async fn main() -> ExitCode {
     log::init(cli.verbose);
 
     tokio::select! {
-        res = commands::execute(cli.command) => {
+        res = commands::execute(cli.command, cli.identity) => {
             res.tap_err(|err| {
                 ui::error(err.to_string());
                 tracing::error!(%err, "command failed");
