@@ -169,6 +169,34 @@ async fn test_new_host_rejects_invalid_name() {
 }
 
 #[tokio::test]
+async fn test_new_host_rejects_reserved_name_hostkeys() {
+    // Regression test: "hostKeys" is a magic sentinel attribute name used
+    // by keys.nix for the nested host-key container. A host actually
+    // registered under that name used to collide with the sentinel and
+    // could destroy every other host's registered SSH key. `rocky host
+    // new hostKeys` must be rejected outright.
+    let ws = TestWorkspace::new();
+    let fleet_path = setup_fleet(&ws);
+    setup_env(&fleet_path, "prod");
+
+    let args = HostArgs {
+        name: "hostKeys".to_string(),
+        env: Some("prod".to_string()),
+        provider: Some("hetzner".to_string()),
+        partition: None,
+    };
+
+    let res = run_host(args, Some(&fleet_path)).await;
+    match res {
+        Err(RockyError::InvalidName { kind, name }) => {
+            assert_eq!(kind, Kind::Host);
+            assert_eq!(name, "hostKeys");
+        }
+        other => panic!("expected InvalidName, got {:?}", other),
+    }
+}
+
+#[tokio::test]
 async fn test_new_host_rejects_unsupported_provider() {
     let ws = TestWorkspace::new();
     let fleet_path = setup_fleet(&ws);

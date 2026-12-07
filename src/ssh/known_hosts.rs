@@ -99,8 +99,8 @@ mod tests {
         )
         .unwrap();
 
-        let kh = sync_pinned_known_hosts(dir.path(), "prod", "edge", &[("100.64.0.2", 22)])
-            .unwrap();
+        let kh =
+            sync_pinned_known_hosts(dir.path(), "prod", "edge", &[("100.64.0.2", 22)]).unwrap();
         assert!(kh.is_file());
         let contents = std::fs::read_to_string(&kh).unwrap();
         assert!(contents.contains("100.64.0.2 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey"));

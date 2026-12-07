@@ -2,6 +2,7 @@
   settings = {
     domain = "prod.rocky.internal";
     acmeEmail = "admin@prod.rocky.internal";
+    tailscaleLoginServer = "http://10.0.2.2:8080";
   };
 
   hosts = {

@@ -59,9 +59,7 @@ pub async fn edit_secret(env_dir: &Path, name: &str, identity: Option<&Path>) ->
     let mut temp_file = tempfile::Builder::new()
         .prefix("rocky-secret-")
         .tempfile_in(&temp_dir)
-        .context(IoSnafu {
-            path: temp_dir,
-        })?;
+        .context(IoSnafu { path: temp_dir })?;
 
     temp_file
         .write_all(original_content.as_bytes())

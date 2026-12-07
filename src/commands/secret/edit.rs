@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 
 use crate::error::Result;
+use crate::fs::EnvLock;
 use crate::{crypto, nix, ui};
 
 #[derive(Args, Debug, Clone)]
@@ -28,6 +29,13 @@ pub async fn run(args: EditArgs, target: Option<&Path>) -> Result<()> {
 
 async fn execute(args: EditArgs, fleet_root: &Path) -> Result<()> {
     let (env_name, env_dir) = nix::resolve_environment(fleet_root, args.env.as_deref())?;
+
+    // Hold an exclusive lock on this environment for the whole decrypt-edit-
+    // reencrypt cycle so a concurrent `rocky up`/`rocky secret rekey`/edit
+    // against the same environment can't interleave writes to secrets.nix
+    // or the .age ciphertext.
+    let mut env_lock = EnvLock::open(&env_dir)?;
+    let _lock_guard = env_lock.acquire()?;
 
     let clean_name = args.name.strip_suffix(".age").unwrap_or(&args.name);
     let updated =

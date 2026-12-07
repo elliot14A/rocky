@@ -14,7 +14,9 @@ let
   secretNames = [
     "postgres-creds"
   ];
-  existingSecretNames = builtins.filter (n: builtins.pathExists (secretsDir + "/${n}.age")) secretNames;
+  existingSecretNames = builtins.filter (
+    n: builtins.pathExists (secretsDir + "/${n}.age")
+  ) secretNames;
   envFiles = map (n: config.age.secrets.${n}.path) existingSecretNames;
   secretHashes = map (n: builtins.hashFile "sha256" (secretsDir + "/${n}.age")) existingSecretNames;
 

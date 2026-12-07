@@ -1,4 +1,7 @@
-{ pkgs, ... }:
+{
+  pkgs,
+  ...
+}:
 
 {
   time.timeZone = "UTC";
@@ -57,6 +60,10 @@
       "flakes"
     ];
     auto-optimise-store = true;
+    # rocky is the deploy SSH user for deploy-rs push deployments (both locally
+    # and in single-runner CI/CD). Adding it to trusted-users lets nix-copy-closure
+    # push locally-built paths without per-environment signing keys, while
+    # system/ssh.nix keeps rocky out of wheel with scoped activate-rs sudo only.
     trusted-users = [
       "root"
       "rocky"

@@ -24,7 +24,11 @@ pub struct Cli {
     #[arg(short, long, global = true)]
     pub verbose: bool,
 
-    #[arg(short = 'i', long, help = "Path to SSH private key identity file for TUI")]
+    #[arg(
+        short = 'i',
+        long,
+        help = "Path to SSH private key identity file for TUI"
+    )]
     pub identity: Option<PathBuf>,
 
     #[command(subcommand)]

@@ -304,3 +304,52 @@ fn test_reconcile_partial_install_keys_keeps_succeeded_and_strips_failed() {
     up::reconcile_partial_install_keys(&ws.path.join("fresh-keys.nix"), None, &[]).unwrap();
     assert!(!ws.path.join("fresh-keys.nix").exists());
 }
+
+#[test]
+fn test_rollback_restores_keys_nix_when_reconcile_partial_install_keys_fails() {
+    // Regression test: `install_hosts` must keep its `Rollback` guard
+    // armed until *after* `reconcile_partial_install_keys` succeeds. If
+    // that reconciliation itself fails, the guard (not yet committed)
+    // must still restore keys.nix to its pristine pre-install content
+    // instead of leaving it in whatever partially-mutated state
+    // `register_host_key` left it in during the per-item registration
+    // loop.
+    let ws = TestWorkspace::new();
+    let keys_path = ws.path.join("keys.nix");
+    let original = "{\n}\n";
+    fs::write(&keys_path, original).unwrap();
+
+    let mut rollback = rocky::fs::Rollback::new();
+    rollback.restore_file_on_failure(&keys_path, original.to_string());
+
+    // Simulate register_host_key having already mutated keys.nix during
+    // the per-item loop, before any install result was known.
+    fs::write(
+        &keys_path,
+        "{\n  \"node-01\" = \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI1 node-01\";\n}\n",
+    )
+    .unwrap();
+
+    // Force reconcile_partial_install_keys to fail (invalid host name
+    // fails validate_name inside insert_host_key), mirroring any fallible
+    // rewrite that could occur on a real partial-install failure.
+    let result = up::reconcile_partial_install_keys(
+        &keys_path,
+        Some(original),
+        &[("../evil", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI1 evil")],
+    );
+    assert!(result.is_err());
+
+    // Mirror the fixed ordering in `install_hosts`: `rollback.commit()`
+    // only runs after reconcile succeeds. Since it failed here, dropping
+    // `rollback` un-committed must restore keys.nix to its pristine
+    // pre-install content.
+    drop(rollback);
+
+    let restored = fs::read_to_string(&keys_path).unwrap();
+    assert_eq!(
+        restored, original,
+        "keys.nix must be restored to its pristine state when reconcile_partial_install_keys \
+         fails before rollback.commit() runs"
+    );
+}

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use snafu::OptionExt;
 
 use crate::error::{Kind, NotFoundSnafu, Result};
+use crate::fs::EnvLock;
 use crate::process::editor::run_editor;
 use crate::tui::state::{FocusPanel, TreeItem, TuiState};
 
@@ -49,6 +50,11 @@ pub fn resolve_edit_target(fleet_root: &Path, state: &TuiState) -> Option<(PathB
 pub async fn execute(fleet_root: &Path, state: &TuiState) -> Result<bool> {
     if let crate::tui::state::ActivePopup::SecretViewer(viewer) = &state.active_popup {
         let env_dir = fleet_root.join("environments").join(&viewer.environment);
+        // Same cross-process guard the CLI's `rocky secret edit` takes —
+        // the TUI calls `edit_secret` directly rather than through that
+        // command.
+        let mut env_lock = EnvLock::open(&env_dir)?;
+        let _lock_guard = env_lock.acquire()?;
         return crate::crypto::secret::edit::edit_secret(
             &env_dir,
             &viewer.name,
@@ -64,6 +70,8 @@ pub async fn execute(fleet_root: &Path, state: &TuiState) -> Result<bool> {
             path: fleet_root.to_path_buf(),
         })?;
         let env_dir = fleet_root.join("environments").join(&sec.environment);
+        let mut env_lock = EnvLock::open(&env_dir)?;
+        let _lock_guard = env_lock.acquire()?;
         return crate::crypto::secret::edit::edit_secret(
             &env_dir,
             &sec.name,

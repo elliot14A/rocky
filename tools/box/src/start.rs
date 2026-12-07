@@ -88,8 +88,46 @@ pub fn is_disk_installed(disk_path: &Path) -> Result<bool> {
     Ok(is_mbr || is_gpt)
 }
 
+/// Checks whether `comm` (from `/proc/<pid>/comm`, or an equivalent
+/// already-read value in tests) looks like a qemu process. Pure and
+/// independently testable without needing a real qemu binary.
+fn comm_looks_like_qemu(comm: &str) -> bool {
+    comm.trim().starts_with("qemu")
+}
+
+/// Checks whether `pid` is both alive *and* plausibly the box's qemu
+/// process — not just some unrelated process that now happens to own a
+/// recycled PID.
+///
+/// `kill(pid, 0) == 0` alone only proves a signalable process with that
+/// PID currently exists. On Linux, PIDs are reused once a process exits;
+/// after qemu dies, the OS can hand that exact PID to a brand-new,
+/// unrelated process started by the same user before the box's pid file
+/// is pruned, which would make a stale pid file look "still running"
+/// forever. Cross-checking `/proc/<pid>/comm` catches that case.
+///
+/// `kill`'s `EPERM` (process exists but we can't signal it, e.g. owned by
+/// another user) is treated as "exists" too, since that's what the
+/// syscall is actually telling us — only `ESRCH` means "no such
+/// process". If `/proc` is unavailable or unreadable (non-Linux, or the
+/// process exited in the race window right after the liveness check), we
+/// conservatively fall back to treating it as alive: a false "already
+/// running" is far cheaper to recover from (delete the stale pid file)
+/// than two qemu instances concurrently writing to the same raw disk
+/// image.
 pub fn is_pid_alive(pid: u32) -> bool {
-    unsafe { libc::kill(pid as i32, 0) == 0 }
+    let exists = unsafe {
+        libc::kill(pid as i32, 0) == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    };
+    if !exists {
+        return false;
+    }
+
+    match std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+        Ok(comm) => comm_looks_like_qemu(&comm),
+        Err(_) => true,
+    }
 }
 
 pub fn read_active_pid(pid_file: &Path) -> Result<Option<u32>> {
@@ -528,9 +566,7 @@ mod tests {
         assert!(args.contains(&"/tmp/vmlinuz-virt".to_string()));
         assert!(args.contains(&"-initrd".to_string()));
         assert!(args.contains(&"/tmp/initramfs-virt".to_string()));
-        assert!(args
-            .iter()
-            .any(|a| a.contains("kexec_load_disabled=0")));
+        assert!(args.iter().any(|a| a.contains("kexec_load_disabled=0")));
         // Direct kernel boot bypasses the ISO's own bootloader entirely.
         assert!(!args.contains(&"-boot".to_string()));
     }
@@ -591,5 +627,65 @@ mod tests {
         gpt[512..520].copy_from_slice(b"EFI PART");
         std::fs::write(&disk, &gpt).unwrap();
         assert!(is_disk_installed(&disk).unwrap());
+    }
+
+    #[test]
+    fn test_comm_looks_like_qemu() {
+        assert!(comm_looks_like_qemu("qemu-system-x86_64\n"));
+        assert!(comm_looks_like_qemu("qemu-system-x86\n"));
+        assert!(!comm_looks_like_qemu("bash\n"));
+        assert!(!comm_looks_like_qemu("rocky-box\n"));
+        assert!(!comm_looks_like_qemu(""));
+    }
+
+    #[test]
+    fn test_is_pid_alive_false_for_dead_pid() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        // Best-effort: extremely unlikely but not impossible for the OS
+        // to have already recycled this exact PID for a live qemu-named
+        // process in between `wait()` and this assertion.
+        assert!(!is_pid_alive(pid));
+    }
+
+    #[test]
+    fn test_is_pid_alive_rejects_live_non_qemu_process() {
+        // Regression test for PID reuse: `is_pid_alive` must not report
+        // an arbitrary live process as "the box's qemu process" just
+        // because *some* process happens to exist at that PID. This
+        // process is guaranteed alive (it's us) but is not qemu.
+        let pid = std::process::id();
+        assert!(!is_pid_alive(pid));
+    }
+
+    #[test]
+    fn test_is_pid_alive_true_for_live_qemu_named_process() {
+        // Spawn a long-running process executed from a path whose
+        // basename starts with "qemu" so /proc/<pid>/comm matches, to
+        // verify the positive branch without depending on a real qemu
+        // binary being installed.
+        let temp = tempdir().unwrap();
+        let fake_qemu = temp.path().join("qemu-fake-test");
+        std::fs::copy("/usr/bin/sleep", &fake_qemu)
+            .or_else(|_| std::fs::copy("/bin/sleep", &fake_qemu))
+            .expect("need a `sleep` binary to copy for this test");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_qemu, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let mut child = std::process::Command::new(&fake_qemu)
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+
+        assert!(is_pid_alive(pid));
+
+        child.kill().unwrap();
+        let _ = child.wait();
     }
 }
