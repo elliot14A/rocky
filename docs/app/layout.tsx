@@ -10,7 +10,7 @@ const inter = Inter({
 
 export const metadata: Metadata = {
   icons: {
-    icon: `${basePath}/rocky-logo-white.png`,
+    icon: `${basePath}/favicon.png`,
   },
 };
 
