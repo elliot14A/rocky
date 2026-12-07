@@ -94,7 +94,9 @@ pub async fn deploy_host(
     }
     let kh_str = host.known_hosts.to_string_lossy();
     snafu::ensure!(
-        !kh_str.chars().any(|c| c.is_whitespace() || c == '"' || c == '\''),
+        !kh_str
+            .chars()
+            .any(|c| c.is_whitespace() || c == '"' || c == '\''),
         InsecurePathSnafu {
             path: host.known_hosts.clone(),
             reason: "known_hosts path cannot contain whitespace or quotes".to_string(),

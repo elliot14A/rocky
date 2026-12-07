@@ -89,7 +89,12 @@ pub async fn probe_tailscale_connectivity(
             target
         };
 
-        let mut args = build_probe_args(port, identity_path.as_deref(), candidate_target, known_hosts);
+        let mut args = build_probe_args(
+            port,
+            identity_path.as_deref(),
+            candidate_target,
+            known_hosts,
+        );
         args.splice(
             2..2,
             ["-o".to_string(), format!("HostKeyAlias={full_node_name}")],

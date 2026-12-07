@@ -432,7 +432,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn test_insert_host_key_nested_host_keys() {
         let content = r#"{
