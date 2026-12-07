@@ -1,0 +1,49 @@
+---
+title: Ports & Firewall
+description: Static port declarations, the two independent assertion systems, and the systemd vs. Podman port-collision blind spot.
+icon: Shield
+---
+
+Rocky does not dynamically allocate ports. You declare `basePort` statically in `fleet.nix` (or as a fallback in `services/<name>.nix`), and two separate NixOS assertion systems verify your configuration at evaluation time.
+
+These two systems are **independent** and do not communicate with each other:
+
+1. **Port-collision assertions** (`lib/ports.nix`): check whether two workloads on the same host claim the same `hostPort` and protocol.
+2. **Public firewall assertions** (`system/firewall.nix`): check whether a non-ingress host accidentally opens public TCP ports.
+
+## 1. Port-collision assertions (and the systemd/Podman asymmetry)
+
+Rocky checks for port collisions in two places:
+
+- `lib/default.nix` runs `validateHostServices` against `hostConfig.services` from `fleet.nix`, generating entries for `basePort + i` (`0 <= i < replicas`) and automatically reserving TCP ports `80` and `443` when `caddy` is present.
+- `system/containers.nix` runs `validateAllPorts` against **both** `hostConfig.services` and the rendered `config.virtualisation.oci-containers.containers.<name>.ports` list.
+
+<Callout type="error" title="Port collisions abort Nix evaluation">
+  If two workloads on the same host overlap on port, protocol, and IP (including wildcard `0.0.0.0`), Nix evaluation fails with `port collision on port <port> (<protocol>) between <first> and <second>`.
+</Callout>
+
+<Callout type="warn" title="Collision detection is asymmetric between systemd and Podman">
+  - **Systemd services** are only checked for collisions if `basePort` is declared in `fleet.nix`. If you omit `basePort` from `fleet.nix` and only pass `basePort = 8000;` inside `replicateService` in `services/<name>.nix`, `validateHostServices` cannot see it.
+  - **Podman containers** with explicit `ports` mappings are always checked because `system/containers.nix` reads the rendered container config. However, containers using the default `--network=host` have no `ports` entries, so they also depend on `basePort` being set in `fleet.nix`.
+</Callout>
+
+## 2. Public firewall assertions (`allowPublicPorts`)
+
+Every host starts with a default-deny firewall in `system/firewall.nix`:
+
+- `networking.firewall.enable = true`
+- `allowedTCPPorts = [ ]`
+- `allowedUDPPorts = [ 41641 ]` (Tailscale WireGuard)
+- `trustedInterfaces = [ "tailscale0" ]` (all mesh traffic is trusted)
+
+Internal services should never open `allowedTCPPorts`; they accept traffic over `tailscale0` only.
+
+<Callout type="error" title="Opening TCP ports on non-ingress hosts fails evaluation">
+  If a host adds ports to `networking.firewall.allowedTCPPorts` without running `caddy` (or setting `ingress = true` in `fleet.nix`) and without setting `allowPublicPorts = true` in `fleet.nix`, Nix evaluation fails with a firewall assertion error.
+</Callout>
+
+If a host genuinely needs to expose a public TCP port without Caddy (for example, a custom TLS terminator or game server), set `allowPublicPorts = true` on that host in `environments/<env>/fleet.nix`.
+
+## Cloud metadata (IMDS) blocking
+
+`system/firewall.nix` also installs a `rocky_imds_block` `nftables` table on every host. It drops outbound packets to `169.254.169.254` from any non-root UID (`meta skuid != 0`) and drops forwarded packets to `169.254.169.254` so neither systemd services nor containers can query cloud instance metadata credentials.

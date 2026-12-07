@@ -1,0 +1,67 @@
+---
+title: Replicas & Load Balancing
+description: How basePort + i allocation, deterministic nftables redirect rules, and single-host replica scaling work.
+icon: Network
+---
+
+Rocky supports running multiple instances of a service on a host by setting `replicas` in `environments/<env>/fleet.nix`. There is no L7 proxy daemon or runtime service mesh involved: traffic distribution happens in the Linux kernel via `nftables`.
+
+## Port allocation and unit naming
+
+When a service has `replicas = N` and a `basePort` (either in `fleet.nix` or passed to `replicateService`/`replicateContainers`):
+
+- Replica `i` (`0 <= i < N`) receives `port = basePort + i`.
+- If `replicas == 1`, the systemd unit or container is named `<service>`.
+- If `replicas > 1`, instances are named `<service>-1`, `<service>-2`, ..., `<service>-N` (`index = i + 1`).
+
+These are distinct, numbered NixOS units (`api-1.service`, `api-2.service`) rather than systemd template units (`api@.service`).
+
+## Kernel `nftables` load balancing
+
+Call `replicateServiceLoadBalancer` alongside `replicateService` or `replicateContainers`:
+
+```nix title="services/api.nix"
+{ replicateService, replicateServiceLoadBalancer, ... }:
+{
+  systemd.services = replicateService {
+    service = "api";
+    basePort = 8000;
+    mkUnit = { port, ... }: {
+      # each replica listens on 8000, 8001, 8002...
+    };
+  };
+
+  networking.nftables = replicateServiceLoadBalancer {
+    service = "api";
+    basePort = 8000;
+    protocol = "tcp"; # default
+  };
+}
+```
+
+When `replicas <= 1`, `replicateServiceLoadBalancer` returns `{ }` and installs no firewall rules. When `replicas > 1`, it creates an `ip`-family `nftables` table named `rocky_lb_<service>` with a **deterministic round-robin** `redirect` rule:
+
+```text
+tcp dport 8000 redirect to :numgen inc mod 3 map { 0 : 8000, 1 : 8001, 2 : 8002 }
+```
+
+Two chains use this rule:
+
+- `prerouting` (`type nat hook prerouting priority dstnat`): scoped to `iifname "tailscale0"`, balancing incoming traffic from other hosts on the Tailscale mesh.
+- `output` (`type nat hook output priority dstnat`): unscoped, balancing local traffic originating on the same host (including connections to `127.0.0.1:8000`).
+
+Because `redirect` rewrites the destination port on the same host, callers always connect to `${serviceHost "<service>"}:${basePort}` regardless of how many replicas are running.
+
+<Callout type="warn" title="Do not load-balance replicas in Caddy">
+  Always point Caddy at `basePort` on `${serviceHost "<name>"}` (for example, `reverse_proxy ${serviceHost "api"}:8000`). Kernel `nftables` already distributes connections across `basePort + i` on the target host.
+</Callout>
+
+## Replicas scale one host, not the fleet
+
+All `replicas` of a service declaration run on the **single host** where that service is listed. Setting `replicas = 4` on `app-1` starts 4 instances on `app-1`; it does not spread instances across `app-1` and `app-2`.
+
+If you want to run the same service on multiple hosts, declare that service under multiple host entries in `fleet.nix`.
+
+<Callout type="warn" title="Cross-host scaling always picks the alphabetically-first host">
+  When multiple hosts in the same environment declare the same service, `serviceHost` always resolves to the alphabetically-first matching host (`builtins.head (builtins.attrNames fleet.hosts)`), regardless of declaration order in `fleet.nix`. See [Service Discovery](/services/service-discovery) before splitting one service across multiple hosts.
+</Callout>
