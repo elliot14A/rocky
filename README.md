@@ -1,9 +1,18 @@
+<p align="left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/public/rocky-logo-white.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/public/rocky-logo.png" />
+    <img src="docs/public/rocky-logo.png" alt="rocky logo" width="72" />
+  </picture>
+</p>
+
 # rocky
 
+[![Docs](https://img.shields.io/badge/docs-elliot14a.github.io%2Frocky-black)](https://elliot14a.github.io/rocky)
 [![CI](https://github.com/elliot14A/rocky/actions/workflows/ci.yml/badge.svg)](https://github.com/elliot14A/rocky/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Opinionated NixOS fleet deployment tool written in Rust.
+Opinionated NixOS fleet deployment tool written in Rust. **[Read the documentation →](https://elliot14a.github.io/rocky)**
 
 `rocky` is not a new orchestrator or runtime control plane. It is an opinionated workflow built on proven NixOS tools (**Disko**, **`nixos-anywhere`**, **`agenix`**, **Tailscale**, **`nftables`**, and **`deploy-rs`**), wired together behind a single `fleet.nix` and a Rust CLI/TUI.
 
