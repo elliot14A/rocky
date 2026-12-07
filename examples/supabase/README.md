@@ -1,6 +1,6 @@
 # Supabase Fleet Example
 
-A 3-node self-hosted Supabase-style NixOS fleet configured with `rocky`.
+A 3-node self-hosted Supabase NixOS fleet configured with `rocky`.
 
 ## Topology
 

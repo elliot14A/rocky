@@ -5,26 +5,30 @@
 
 Opinionated NixOS fleet deployment tool written in Rust.
 
-`rocky` doesn't invent a new orchestrator or runtime control plane. It ties together proven NixOS primitives — **Disko**, **`nixos-anywhere`**, **`agenix`**, **Tailscale**, **`nftables`**, and **`deploy-rs`** — behind one declarative `fleet.nix` and a Rust CLI/TUI.
+`rocky` is not a new orchestrator or runtime control plane. It is an opinionated workflow built on proven NixOS tools (**Disko**, **`nixos-anywhere`**, **`agenix`**, **Tailscale**, **`nftables`**, and **`deploy-rs`**), wired together behind a single `fleet.nix` and a Rust CLI/TUI.
+
+Because your generated repo is just standard Nix, there is zero lock-in: you can stop using the `rocky` CLI at any time, or swap out any step in the pipeline (`deploy`, `agenix`, Tailscale, providers) and everything still builds and deploys with plain `nix`.
 
 ## How it works
 
 ```text
-  environments/<env>/fleet.nix  +  services/*.nix
-                        │
-          Nix build-time evaluation
-   ┌────────────────────┼────────────────────┐
-   ▼                    ▼                    ▼
-Placement & DNS    nftables DNAT       agenix scoping
-co-located: 127.0.0.1  L4 load balancing   each host only gets
-remote: Tailscale IP   across replicas     keys for its services
-   └────────────────────┼────────────────────┘
-                        ▼
-                 rocky up <env>
-   1. Generate host Ed25519 keys locally & wipe/install via nixos-anywhere + Disko
-   2. Record host public keys in keys.nix & rekey agenix secrets
-   3. Join private Tailscale mesh (public firewall drops everything except 80/443 on edge)
-   4. Push NixOS closures via deploy-rs (auto-rolls back if activation fails)
+environments/<env>/fleet.nix + services/*.nix
+  │
+  ▼  Nix build-time evaluation
+┌──────────────────────────────────────────────────────────┐
+│ • Placement & DNS : co-located -> 127.0.0.1              │
+│                     remote     -> Tailscale IP           │
+│ • nftables DNAT   : kernel L4 balancing across replicas  │
+│ • agenix scoping  : each host gets only its service keys │
+└──────────────────────────────────────────────────────────┘
+  │
+  ▼  rocky up <env>  (or run nix / deploy-rs directly)
+┌──────────────────────────────────────────────────────────┐
+│ 1. Generate host Ed25519 keys & install (nixos-anywhere) │
+│ 2. Record host keys in keys.nix & rekey agenix secrets   │
+│ 3. Join Tailscale mesh (firewall blocks non-80/443)      │
+│ 4. Push closures via deploy-rs (auto-rollback on fail)   │
+└──────────────────────────────────────────────────────────┘
 ```
 
 You declare what runs where in `environments/<env>/fleet.nix`:
@@ -51,12 +55,12 @@ You declare what runs where in `environments/<env>/fleet.nix`:
 From that single file:
 - **`caddy` on `edge`** routes to `app` over Tailscale without hardcoded IPs.
 - **`postgrest` (`replicas = 3`)** is load-balanced directly in the Linux kernel via `nftables` DNAT on `app`, with zero Layer 7 proxy hop.
-- **`edge` never receives `db` secrets** — `agenix` recipients are derived from which hosts actually run each service.
+- **`edge` never receives `db` secrets:** `agenix` recipients are derived from which hosts actually run each service.
 - **Workloads** can be native NixOS `systemd` units or rootless/sandboxed Podman containers.
 
 ## Why this stack
 
-- **Compared to `deploy-rs` or `colmena` alone:** Those deploy NixOS configs you wire manually. `rocky` owns the opinionated glue around them — bare-metal/VPS bootstrap, host key pinning, Tailscale mesh setup, scoped `agenix` rekeying, build-time service discovery, and kernel replica balancing.
+- **Compared to `deploy-rs` or `colmena` alone:** Those deploy NixOS configs you wire manually. `rocky` owns the opinionated glue around them: bare-metal/VPS bootstrap, host key pinning, Tailscale mesh setup, scoped `agenix` rekeying, build-time service discovery, and kernel replica balancing.
 - **Compared to Kubernetes or Nomad:** No cluster daemons, no `etcd`/Raft quorum, no CNI overlay. Everything resolves at Nix build time into plain `systemd`, `podman`, WireGuard, and `nftables`.
 
 ## Install
@@ -100,7 +104,7 @@ Run `rocky` with no arguments to open the interactive TUI, or `rocky --help` for
 
 ## Examples
 
-- [examples/supabase](examples/supabase/README.md) — 3-node Supabase-style stack (`db`, `app`, `edge`) with replicated services, `nftables` load balancing, `caddy`, and `agenix` secrets.
+- [examples/supabase](examples/supabase/README.md): 3-node Supabase stack (`db`, `app`, `edge`) with replicated services, `nftables` load balancing, `caddy`, and `agenix` secrets.
 
 ## Contributing & Security
 
