@@ -1,0 +1,12 @@
+{
+  "title": "Services",
+  "icon": "Boxes",
+  "root": true,
+  "pages": [
+    "index",
+    "systemd-vs-podman",
+    "replicas-and-load-balancing",
+    "service-discovery",
+    "ports-and-firewall"
+  ]
+}

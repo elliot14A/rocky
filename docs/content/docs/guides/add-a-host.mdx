@@ -1,0 +1,86 @@
+---
+title: Adding a Host to an Existing Fleet
+description: The concrete, worked flow for scaling a fleet that's already running, and exactly which SSH key has to match which key, where.
+icon: ServerCog
+---
+
+[Quickstart](/getting-started/quickstart) and [Environments & Hosts](/guides/environments-and-hosts) cover the *concepts*. This page is the worked example for the moment you actually hit: `prod` already has one or more hosts serving real traffic, and you need to add another.
+
+## The three keys, and which two must match
+
+This is the part that trips people up, so it gets its own table before anything else:
+
+| Key | Lives in | Private half held by | Used for |
+|---|---|---|---|
+| **Operator key** | root `keys.nix` (public only) | You (or CI) | SSH login as the shared `rocky` user after install; Age recipient for every secret; decrypting existing secrets during `rocky secret rekey` |
+| **Provider rescue key** | Your cloud provider's dashboard (e.g. Hetzner → "SSH Keys") | You | The one-time `root@<rescue-ip>` connection `nixos-anywhere` makes during `rocky up` |
+| **Host key** | `environments/<env>/keys.nix` (public only) | The server itself (Rocky generates it, you never see the private half) | Decrypting `.age` secrets at boot; has nothing to do with SSH login |
+
+<Callout type="warn" title="The operator key and the provider rescue key must be the same keypair">
+  `rocky up` uses a single `-i`/`--identity` (or your default SSH identity, if you don't pass one) for *both* the rescue connection and the post-install `deploy-rs` connection as `rocky`. If the key you selected when creating the VPS at your provider isn't also already in `keys.nix`, the rescue connection succeeds but the deploy-rs connection right after install has no authorized key to use. Pick the same key at both places, or pass `--identity` pointing at whichever key is authorized in both.
+</Callout>
+
+The host key is the one piece you never manage by hand: it only ever shows up as a public key in `environments/<env>/keys.nix`, written there automatically by `rocky up`.
+
+## Add the host
+
+<Steps>
+<Step>
+### Declare it
+
+```bash
+rocky host new 004 --env prod --provider hetzner
+```
+
+This registers `004` in `fleet.nix` and scaffolds `environments/prod/hosts/004/`. Assign services the same way as any other host:
+
+```nix title="environments/prod/fleet.nix"
+hosts."004" = {
+  provider = "hetzner";
+  services = [ "worker" ];
+};
+```
+
+</Step>
+<Step>
+### Create the VPS with the same key already in `keys.nix`
+
+Create the server at your provider and, when asked to pick an SSH key, **pick the public key that's already in your root `keys.nix`**, not a new one. Boot it into rescue mode and note its IP.
+
+</Step>
+<Step>
+### Check, then deploy
+
+```bash
+rocky check
+rocky up prod --target 004=<rescue-ip>
+```
+
+</Step>
+</Steps>
+
+## What `rocky up` does automatically, and what it doesn't
+
+- **The new host's secrets are rekeyed for you, automatically.** `rocky up` generates `004`'s host key, writes it to `environments/prod/keys.nix`, and runs `agenix --rekey` *before* it ever touches the server: no separate `rocky secret rekey` call needed, unlike [adding a human operator](/guides/team-access), which does require you to run it yourself.
+- **It also touches every other already-installed host in `prod` in the same run.** `rocky up <env>` always plans a `deploy-rs` push to *every* host already in `keys.nix`, not just the new one. There's no per-host filter flag. If nothing in their config changed, this is a no-op activation, but it does connect to each of them. Keep that in mind before running this against a live environment during a maintenance window you didn't plan for.
+- **It does not retroactively grant `004` access to secrets scoped away from it.** Only secrets whose `recipientsFor [...]` list includes a service `004` actually runs get decrypted for it (see [Secrets & SSH Identity](/guides/secrets-and-ssh)).
+
+## Where to next
+
+<Cards>
+  <Card
+    title="Team Access"
+    href="/guides/team-access"
+    description="The other kind of 'add something to keys.nix': adding a human operator, which does need a manual rekey."
+  />
+  <Card
+    title="VPS Deployment Troubleshooting"
+    href="/guides/troubleshooting"
+    description="What goes wrong the first time the provider's rescue key and your operator key don't match."
+  />
+  <Card
+    title="Running Rocky in CI/CD"
+    href="/guides/ci-cd"
+    description="Automate this exact flow for every push to main."
+  />
+</Cards>

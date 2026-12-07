@@ -1,0 +1,86 @@
+---
+title: systemd vs. Podman
+description: Author-time choice between replicateService and replicateContainers, hardening defaults, secret injection, and network mode gotchas.
+icon: Cpu
+---
+
+Whether a service runs as a native NixOS `systemd` unit or a Podman OCI container is an **author-time decision** made in `services/<name>.nix` by which helper you call: `replicateService` or `replicateContainers`. `fleet.nix` does not know or care which runtime a service uses.
+
+## Side-by-side comparison
+
+| Capability | `replicateService` (systemd) | `replicateContainers` (Podman) |
+|---|---|---|
+| NixOS target | `systemd.services.<name>` | `virtualisation.oci-containers.containers.<name>` |
+| Automatic sandboxing | Yes (`lib.mkDefault` hardening) | None |
+| Secret injection | `serviceConfig.EnvironmentFile` | `environmentFiles` |
+| Secret-rotation restarts | Built-in (`secretHashes` param) | Requires separate `containerRestartTriggers` call |
+| Default networking | Host network | `--network=host` (unless `--network` is overridden) |
+| Port collision check | Only if `basePort` is in `fleet.nix` | Always checked if `ports` is populated |
+
+## Native systemd (`replicateService`)
+
+`replicateService` calls your `mkUnit` function once per replica (`{ index, port, name }`) and merges Rocky's hardening defaults into `serviceConfig`:
+
+```nix title="services/api.nix"
+{ pkgs, replicateService, serviceHost, ... }:
+{
+  systemd.services = replicateService {
+    service = "api";
+    basePort = 8000;
+    mkUnit = { port, ... }: {
+      wantedBy = [ "multi-user.target" ];
+      environment = {
+        PORT = toString port;
+        DATABASE_HOST = serviceHost "postgres";
+      };
+      serviceConfig = {
+        ExecStart = "${pkgs.my-api}/bin/api";
+      };
+    };
+  };
+}
+```
+
+<Callout type="success" title="Hardening defaults are applied automatically">
+  `replicateService` sets `DynamicUser = true`, `ProtectSystem = "strict"`, `ProtectHome = true`, `PrivateTmp = true`, `CapabilityBoundingSet = ""`, and `NoNewPrivileges = true` using `lib.mkDefault`. You do not need to repeat these in every service file.
+</Callout>
+
+<Callout type="idea" title="Overriding systemd defaults when a service needs state">
+  Because the hardening defaults use `lib.mkDefault`, you can override any of them in `mkUnit` (for example, `DynamicUser = lib.mkForce false;` or `StateDirectory = "postgres";`) when a service needs a fixed UID or persistent disk state.
+</Callout>
+
+## Podman OCI containers (`replicateContainers`)
+
+`replicateContainers` calls your `mkContainer` function once per replica (`{ index, port, name }`) and produces attributes for `virtualisation.oci-containers.containers`:
+
+```nix title="services/worker.nix"
+{ config, replicateContainers, containerRestartTriggers, serviceHost, ... }:
+let
+  secretHash = builtins.hashFile "sha256" ../environments/prod/secrets/worker-env.age;
+in
+{
+  virtualisation.oci-containers.containers = replicateContainers {
+    service = "worker";
+    envFiles = [ config.age.secrets."worker-env".path ];
+    mkContainer = { ... }: {
+      image = "ghcr.io/example/worker:latest";
+      environment.DATABASE_HOST = serviceHost "postgres";
+    };
+  };
+
+  systemd.services = containerRestartTriggers {
+    service = "worker";
+    secretHashes = [ secretHash ];
+  };
+}
+```
+
+### Three gotchas to know before using `replicateContainers`
+
+1. **No automatic sandboxing:** Unlike `replicateService`, `replicateContainers` applies **zero** hardening defaults (`NoNewPrivileges`, read-only rootfs, capability drops, or user namespaces). If your container needs extra isolation, pass Podman flags in `extraOptions`.
+2. **Secret-rotation restarts require a second call:** Both `replicateService` and `replicateContainers` inject secrets via plaintext Agenix files (`EnvironmentFile` / `environmentFiles`). However, `replicateContainers` does **not** accept `secretHashes`. You must also call `containerRestartTriggers` and merge it into `systemd.services` so `podman-<name>` restarts when `.age` files change.
+3. **`--network=host` suppresses `ports` mappings:** `replicateContainers` prepends `--network=host` to `extraOptions` unless you already pass a `--network` flag. When `--network=host` is active, `ports` is intentionally omitted even if you pass `basePort` and `containerPort` (the container binds directly to host ports). Port mappings (`<port>:<containerPort>`) are only generated when you specify a custom `--network=...` option.
+
+<Callout type="warn" title="Forgetting containerRestartTriggers silently breaks secret rotation">
+  If you pass `envFiles` to `replicateContainers` without pairing it with `containerRestartTriggers`, Nix evaluation still succeeds, but rotating a secret and redeploying will leave the running container using the old environment values until manually restarted.
+</Callout>

@@ -1,0 +1,72 @@
+---
+title: Rocky vs. Other Tools
+description: How Rocky compares to Colmena, deploy-rs, NixOps, Morph, Kubernetes/Nomad, and PaaS platforms like Coolify and Fly.io, plus what Rocky explicitly does not do.
+icon: Scale
+---
+
+This is written by the Rocky project, so take the framing with a grain of salt, but every factual claim below (what each tool does or doesn't do) reflects each project's own documentation at the time of writing. Check the upstream docs for the current state before relying on specifics.
+
+Rocky does not invent a new orchestrator or runtime control plane. It ties together proven NixOS primitives (Disko, `nixos-anywhere`, `agenix`, Tailscale, `nftables`, and `deploy-rs`) behind one declarative `fleet.nix` and a Rust CLI/TUI.
+
+Rocky occupies a narrow niche: **1 to ~20 NixOS boxes, no runtime control plane, opinionated out of the box.** Two different sets of tools compete for that niche from opposite directions: plain Nix deployment tools (which Rocky is built on top of) and full orchestrators/PaaS platforms (which solve a bigger problem Rocky deliberately doesn't try to solve).
+
+## Rocky vs. Nix-native deployment tools
+
+Rocky doesn't replace `deploy-rs`, `agenix`, `nixos-anywhere`, or Disko. It wraps all four and adds the pieces none of them have: a fleet-wide placement DSL, per-service secret scoping, mesh networking, and a scaffolding CLI/TUI on top.
+
+| | **Rocky** | **Colmena** | **deploy-rs** | **NixOps** | **Morph** |
+|---|---|---|---|---|---|
+| What it is | Opinionated fleet framework | Simple stateless NixOS deploy tool | Simple multi-profile Nix-flake deploy tool | Original stateful NixOS deployment tool | Simple stateless SSH deploy tool |
+| Provisions blank machines | Yes (Disko + `nixos-anywhere`) | No (assumes NixOS is already installed) | No | Yes, via per-backend plugins (historically EC2/GCE/Hetzner; backend support has shrunk over time) | No |
+| Secret management | Built-in (Agenix with per-service recipient scoping computed from fleet topology) | None, bring your own (agenix/sops-nix, wired manually) | None | None | None |
+| Networking / service discovery | Built-in Tailscale mesh + compile-time `serviceHost` resolution | None (you hardcode `targetHost`/IPs yourself) | None (just activates whatever flake output you point it at) | None (static `targetHost` fields) | None (static hostnames) |
+| Cross-host load balancing | Kernel `nftables` `redirect` across local replicas | None | None | None | None |
+| Rollback on failed activation | Yes, via `deploy-rs`'s Magic Rollback (inherited) | No automatic rollback | Yes, Magic Rollback (this is where Rocky gets it from) | No | No |
+| Deploy targeting | Whole environment or `--target host=ip` for pending hosts | Tag-based (`--on @tag`), parallel | Per-node or per-profile, parallel, `--targets` for multiple flakes | Per-machine | Per-machine, parallel |
+| State model | Stateless (state is just `keys.nix` + your Nix store) | Stateless | Stateless | **Stateful** (keeps a local/remote deployment state file) | Stateless |
+| Scaffolding / UX | `rocky <noun> new`, interactive TUI | Plain `hive.nix`/flake, no scaffolding | No scaffolding, just a thin CLI, nothing else | `nixops create`/`deploy`, no scaffolding | No scaffolding |
+
+The short version: if you already have NixOS installed everywhere, know your own IPs, and manage your own secrets, Colmena or deploy-rs alone is simpler and has fewer moving parts than Rocky. Rocky earns its complexity when you want "blank VPS to running fleet" in one tool, with secrets and networking solved for you.
+
+## Rocky vs. orchestrators and PaaS platforms
+
+This is the "why not just use Kubernetes" comparison. It only makes sense if your actual question is "how do I run services on more than one server," not "how do I use NixOS specifically."
+
+| | **Rocky** | **Kubernetes / Nomad** | **Coolify / Fly.io (PaaS)** |
+|---|---|---|---|
+| Control plane | None (placement resolved once at Nix eval time) | Always-on (etcd/Raft cluster or Nomad servers) | Fully vendor-managed, invisible to you |
+| Automatic rescheduling on node failure | No (a dead host stays dead until you redeploy) | Yes (the scheduler moves workloads automatically) | Yes |
+| Autoscaling | No (replica counts are static Nix config) | Yes (HPA/autoscalers) | Yes |
+| Underlying OS | NixOS only | Any Linux the agent supports | Not your concern, fully abstracted |
+| What you operate | The VPS/bare metal you already rent | The cluster control plane + nodes | Nothing, just your app |
+| Secrets | Static Agenix ciphertext, scoped per service at build time | Kubernetes Secrets / Vault, live API | Vendor secret store |
+| Networking | Tailscale WireGuard mesh + kernel `nftables` L4 balancing | CNI overlay + `kube-proxy`/Services, or Nomad + Consul | Vendor edge network + anycast |
+| Pricing model | Whatever the VPS already costs (no control-plane tax) | Cluster nodes + control plane overhead | Usage-based platform billing |
+
+The honest trade-off: Rocky gives up self-healing and autoscaling in exchange for zero control-plane overhead and total transparency about what's running where. That's a deliberate design choice, not a missing feature on the roadmap.
+
+## What Rocky can do
+
+- Deterministic, auditable service placement resolved entirely at Nix evaluation time: no runtime discovery daemon, no split-brain risk.
+- Day 0 bootstrap of blank VPS or bare-metal boxes via Disko + `nixos-anywhere`, including local host SSH key generation and injection.
+- A private Tailscale WireGuard mesh with MagicDNS (`<env>-<host>`) wired in by default: no manual IP management.
+- Per-service secret scoping: a secret is only ever decryptable by the operators and the hosts actually running services that need it.
+- Atomic deploys with automatic rollback (`deploy-rs` Magic Rollback) if activation fails or SSH connectivity drops.
+- Native `systemd` services and Podman OCI containers side by side under one placement model: bring a Docker image or a Nix derivation, your choice.
+- Kernel-level `nftables` Layer 4 load balancing across service replicas, with zero extra proxy hops.
+- Parallel multi-host installs with isolated per-host logs.
+- An interactive TUI (`rocky` with no arguments) covering environments, hosts, services, secrets, SSH, and logs in one view.
+- Cloud-metadata (IMDS) blocking by default, so a compromised workload can't read instance credentials.
+- CI-friendly primitives: `rocky check --mock-secrets` for PR validation, `--non-interactive --yes` for unattended deploys.
+
+## What Rocky cannot (yet) do
+
+- **No self-healing.** If a host dies, nothing reschedules its workloads elsewhere automatically. You redeploy manually. This is the direct trade-off for having no control plane.
+- **No autoscaling.** Replica counts are static values in `fleet.nix`, not an elastic policy.
+- **No per-person server accounts.** Every operator key shares one `rocky` Linux user via `sudo`: there's no RBAC, and no way to scope one person's SSH access to a subset of the fleet.
+- **NixOS only.** You cannot target Ubuntu, Debian, or any non-NixOS distribution, let alone Windows.
+- **No built-in observability.** Logs stream over `journalctl`/the mesh; there's no built-in metrics, tracing, or dashboarding product.
+- **No managed data services.** You bring your own Postgres/Redis/S3-compatible service modules. Rocky doesn't ship a managed database or storage product.
+- **No published package yet.** There is no `nix run`/`nix profile install` target or binary release: see [Installation](/getting-started/installation). You build from source.
+- **No fleet-wide L7/L4 load balancer.** `nftables` balances replicas *within* the host that runs a service; there's no cross-host load balancer or global anycast layer. Caddy still has to be pointed at the right `serviceHost`.
+- **Secrets are static ciphertext, not a live secret store.** There's no dynamic leasing, time-boxed credentials, or rotation API like Vault. `.age` files change only when you re-run `rocky secret rekey`/`edit`.

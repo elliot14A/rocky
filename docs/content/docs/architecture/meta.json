@@ -1,0 +1,6 @@
+{
+  "title": "Architecture",
+  "icon": "Layers",
+  "root": true,
+  "pages": ["index", "host-baseline", "security-model"]
+}

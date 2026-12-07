@@ -1,0 +1,20 @@
+---
+title: Fleet Examples
+description: Real-world Rocky fleet setups showing multi-host placement, replicas, and per-service secrets.
+icon: FolderCode
+---
+
+Explore complete fleet configurations from the `examples/` directory in the Rocky repository.
+
+<Cards>
+  <Card
+    title="Single-Host Web App"
+    href="/examples/single-host"
+    description="One host, Caddy plus one systemd service, no replicas: the simplest real fleet.nix, built on exactly what Quickstart created."
+  />
+  <Card
+    title="3-Host Supabase Fleet"
+    href="/examples/supabase"
+    description="Full Supabase stack across edge, app, and db hosts with 9 services, nftables replicas, and rustic backups."
+  />
+</Cards>

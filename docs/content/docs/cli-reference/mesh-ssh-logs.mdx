@@ -1,0 +1,136 @@
+---
+title: mesh, ssh, logs & completion
+description: Connect to the Tailscale mesh, open SSH sessions, stream journal logs, and generate shell completions.
+icon: Network
+---
+
+## `rocky mesh`
+
+Manage your workstation's connection to the fleet Tailscale mesh.
+
+### `rocky mesh join`
+
+Connect this machine to the fleet mesh network, decrypting the environment's `tailscale-authkey.age` secret unless you override it:
+
+```bash
+rocky mesh join [ENV] [OPTIONS]
+```
+
+<TypeTable
+  type={{
+    ENV: {
+      description: 'Target environment (or use -e/--env). Auto-detected if only one exists.',
+      type: 'string',
+    },
+    '--authkey, -a': {
+      description: 'DEPRECATED: exposes the key in process cmdline. Prefer --authkey-stdin or tailscale-authkey.age.',
+      type: 'string',
+    },
+    '--authkey-stdin': {
+      description: 'Read the Tailscale authkey from stdin instead of the .age secret.',
+      type: 'boolean',
+      default: 'false',
+    },
+    '--identity, -i': {
+      description: 'Path to SSH private key identity file for decrypting secrets.',
+      type: 'path',
+    },
+    '--login-server': {
+      description: 'Override the Tailscale/Headscale login server URL.',
+      type: 'string',
+    },
+    '--force-reauth': {
+      description: 'Force re-authentication, even if this machine already appears joined.',
+      type: 'boolean',
+      default: 'false',
+    },
+  }}
+/>
+
+### `rocky mesh status`
+
+Check connection status and peers on the mesh (`rocky mesh status [ENV] [-e/--env]`).
+
+### `rocky mesh leave`
+
+Disconnect from the fleet mesh and restore the previous Tailscale profile (`rocky mesh leave [-s/--switch-to <PROFILE>]`).
+
+---
+
+## `rocky ssh`
+
+Open an SSH session to a host or service over Tailscale:
+
+```bash
+rocky ssh <ENV> <TARGET> [OPTIONS] [-- <SSH_ARGS>...]
+```
+
+<TypeTable
+  type={{
+    ENV: {
+      description: 'Target environment name.',
+      type: 'string',
+      required: true,
+    },
+    TARGET: {
+      description: 'Host name or service name (such as db, edge, or caddy).',
+      type: 'string',
+      required: true,
+    },
+    '--identity, -i': {
+      description: 'Path to SSH private key identity file.',
+      type: 'path',
+    },
+  }}
+/>
+
+---
+
+## `rocky logs`
+
+Stream systemd and container journal logs over the mesh:
+
+```bash
+rocky logs <ENV> [SERVICE] [OPTIONS]
+```
+
+<TypeTable
+  type={{
+    ENV: {
+      description: 'Target environment name.',
+      type: 'string',
+      required: true,
+    },
+    SERVICE: {
+      description: 'Optional service name to filter logs.',
+      type: 'string',
+    },
+    '--host': {
+      description: 'Target a specific host within the environment.',
+      type: 'string',
+    },
+    '--identity, -i': {
+      description: 'Path to SSH private key identity file.',
+      type: 'path',
+    },
+    '--follow, -f': {
+      description: 'Follow journal log output.',
+      type: 'boolean',
+      default: 'false',
+    },
+    '--tail, -n': {
+      description: 'Number of journal lines to show.',
+      type: 'number',
+    },
+  }}
+/>
+
+---
+
+## `rocky completion`
+
+Generate shell completion scripts for `bash`, `elvish`, `fish`, `powershell`, or `zsh`:
+
+```bash
+rocky completion <SHELL>
+```

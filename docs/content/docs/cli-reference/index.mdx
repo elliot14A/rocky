@@ -1,0 +1,33 @@
+---
+title: CLI Overview
+description: Complete command reference for the rocky CLI.
+icon: Terminal
+---
+
+`rocky` groups management commands by resource (`rocky <entity> <action>`) alongside top-level fleet commands. Running `rocky` with no subcommand opens the [TUI](/guides/tui).
+
+## Global flags
+
+| Flag | Description |
+|---|---|
+| `-v`, `--verbose` | Print verbose diagnostic output |
+| `-i`, `--identity <PATH>` | Path to SSH private key identity file for the TUI |
+| `-h`, `--help` | Print command help |
+| `-V`, `--version` | Print CLI version |
+
+## Command groups
+
+<Cards>
+  <Card title="init, up & check" href="/cli-reference/init-and-up">
+    Initialize fleets, validate Nix configurations, bootstrap fresh hosts, and push updates.
+  </Card>
+  <Card title="env & host" href="/cli-reference/env-and-host">
+    Create, list, and edit environments and host configs.
+  </Card>
+  <Card title="service & secret" href="/cli-reference/service-and-secret">
+    Scaffold NixOS service modules and manage Agenix encrypted secrets.
+  </Card>
+  <Card title="mesh, ssh, logs & completion" href="/cli-reference/mesh-ssh-logs">
+    Join the Tailscale mesh, open SSH sessions, stream journal logs, and generate completions.
+  </Card>
+</Cards>

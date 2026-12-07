@@ -1,0 +1,52 @@
+---
+title: Services Overview
+description: How Rocky defines services as plain NixOS modules, decouples them from host placement, and injects build-time helpers.
+icon: Boxes
+---
+
+In Rocky, a service is a plain NixOS module at `services/<name>.nix` paired with a helper-function choice (`replicateService` for native systemd, or `replicateContainers` for Podman OCI containers). Service definitions are completely decoupled from placement: `services/<name>.nix` describes *how* a workload runs, while `environments/<env>/fleet.nix` declares *which hosts* run it, how many replicas to start, and which `basePort` to bind.
+
+When Nix evaluates a host, `lib/default.nix` reads that host's `services` attrset in `fleet.nix`, imports `services/<name>.nix` for each declared service, and passes Rocky's helper functions into the module via `specialArgs`:
+
+- `replicateService`: generates `systemd.services.<name>` units for each replica
+- `replicateContainers`: generates `virtualisation.oci-containers.containers.<name>` entries for each replica
+- `containerRestartTriggers`: attaches secret-rotation `restartTriggers` to Podman wrapper units
+- `replicateServiceLoadBalancer`: installs kernel `nftables` `redirect` rules when `replicas > 1`
+- `serviceHost`: resolves another service's address (`127.0.0.1` or `<env>-<host>`) at eval time
+- `hostConfig`, `environment`, `fleet`, `envVars`: read-only metadata for the current host and environment
+
+<Callout type="error" title="Missing service module fails evaluation">
+  If `fleet.nix` assigns a service name `<name>` to a host and `services/<name>.nix` does not exist on disk, Nix evaluation stops immediately with an error before any build or deploy runs.
+</Callout>
+
+## Placement lives in `fleet.nix`, not here
+
+This section covers how services work on a host and talk to each other. For the `fleet.nix` syntax and CLI commands used to assign services to hosts, see:
+
+- [Environments & Hosts](/guides/environments-and-hosts): `fleet.nix` service map syntax, replica counts, and `basePort` declarations
+- [Adding a Host](/guides/add-a-host): bootstrapping a new host that runs services
+
+## Deep dives
+
+<Cards>
+  <Card
+    title="systemd vs. Podman"
+    href="/services/systemd-vs-podman"
+    description="Author-time helper choice, sandboxing gaps, secret injection, and Podman restart triggers."
+  />
+  <Card
+    title="Replicas & Load Balancing"
+    href="/services/replicas-and-load-balancing"
+    description="basePort + i allocation, deterministic nftables redirect rules, and single-host replica scope."
+  />
+  <Card
+    title="Service Discovery"
+    href="/services/service-discovery"
+    description="serviceHost resolution outcomes, MagicDNS naming, and build-time failure guarantees."
+  />
+  <Card
+    title="Ports & Firewall"
+    href="/services/ports-and-firewall"
+    description="Static port declarations, collision detection asymmetry, and allowPublicPorts enforcement."
+  />
+</Cards>

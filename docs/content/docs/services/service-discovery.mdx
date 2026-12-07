@@ -1,0 +1,39 @@
+---
+title: Service Discovery
+description: How serviceHost resolves co-located vs. remote services at Nix evaluation time, and why it returns a hostname without a port.
+icon: Compass
+---
+
+Rocky has no runtime service registry (no Consul, etcd, or CoreDNS). Instead, `serviceHost "<service>"` resolves every service dependency when Nix evaluates your fleet.
+
+## How `serviceHost` resolves addresses
+
+When a module on `thisHost` calls `serviceHost "<service>"`, `lib/address.nix` inspects `fleet.hosts` for the current environment and follows four rules:
+
+1. **Co-located (`thisHost` runs `<service>` with `replicas > 0`):** Returns `"127.0.0.1"`.
+2. **Remote (another host runs `<service>` with `replicas > 0`):** Returns `"${environment}-${targetHost}"`, which matches the target's `networking.hostName` and Tailscale MagicDNS name.
+3. **Multiple hosts run `<service>`:** Returns `"${environment}-${builtins.head candidates}"`, always picking the alphabetically-first matching host (`builtins.attrNames` is sorted alphabetically by Nix, regardless of declaration order in `fleet.nix`).
+4. **Missing (no host runs `<service>`, or all have `replicas = 0`):** Immediately throws a Nix evaluation error.
+
+<Callout type="error" title="Missing services fail the Nix build">
+  Calling `serviceHost "postgres"` when no host in that environment runs `postgres` (with `replicas > 0`) aborts evaluation with `environment '<env>': no host runs service 'postgres'`. This is a feature, not a bug: broken service references can never be deployed.
+</Callout>
+
+<Callout type="warn" title="serviceHost is not a load balancer across hosts">
+  If two hosts (`app-1` and `app-2`) both run `api`, `serviceHost "api"` on `caddy` will always return the alphabetically-first matching host (`app-1`, via `builtins.head` over sorted `fleet.hosts` keys), not rotate between them and not respect declaration order in `fleet.nix`. To balance across multiple hosts, configure explicit upstream targets in your ingress or proxy instead of relying on `serviceHost`.
+</Callout>
+
+## It returns a hostname, never a port
+
+`serviceHost` only returns a host string (`"127.0.0.1"` or `"prod-db"`). It **never** includes a URL scheme or a port number. Callers must know the target service's `basePort` (or standard port) out-of-band:
+
+```nix
+environment = {
+  API_URL = "http://${serviceHost "api"}:8000";
+  DATABASE_HOST = serviceHost "postgres";
+};
+```
+
+<Callout type="info" title="MagicDNS naming convention">
+  Every host sets `networking.hostName = "${environment}-${hostName}"` by default (`lib/default.nix`), and Tailscale registers that name on the tailnet. That is why `"${environment}-${targetHost}"` works without any manual `/etc/hosts` entries or IP tables.
+</Callout>
