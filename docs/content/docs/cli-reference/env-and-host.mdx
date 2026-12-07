@@ -1,0 +1,66 @@
+---
+title: env & host
+description: Create, list, and edit fleet environments and host definitions.
+icon: Layers2
+---
+
+## `rocky env`
+
+Manage fleet environments under `environments/<env>/`.
+
+<Tabs items={['new', 'list', 'edit']}>
+  <Tab value="new">
+    Scaffold a new environment (`fleet.nix`, `env.nix`, `keys.nix`, `hosts/`, `secrets/`):
+
+    ```bash
+    rocky env new <NAME>
+    ```
+  </Tab>
+  <Tab value="list">
+    List all environments in the fleet:
+
+    ```bash
+    rocky env list
+    ```
+  </Tab>
+  <Tab value="edit">
+    Open `environments/<NAME>/fleet.nix` in your editor and validate Nix syntax before saving:
+
+    ```bash
+    rocky env edit <NAME>
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## `rocky host`
+
+Manage hosts declared in an environment.
+
+<Tabs items={['new', 'list', 'edit']}>
+  <Tab value="new">
+    Scaffold a new host in `environments/<env>/hosts/<NAME>/`:
+
+    ```bash
+    rocky host new <NAME> --env <ENV>
+    ```
+
+    Omit `--env` if your fleet has only one environment.
+  </Tab>
+  <Tab value="list">
+    List hosts and their assigned services:
+
+    ```bash
+    rocky host list [ENV]
+    rocky host list --env <ENV>
+    ```
+  </Tab>
+  <Tab value="edit">
+    Edit a host's Nix configuration and validate syntax before saving:
+
+    ```bash
+    rocky host edit <NAME> --env <ENV>
+    ```
+  </Tab>
+</Tabs>

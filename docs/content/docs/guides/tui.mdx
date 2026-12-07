@@ -1,0 +1,80 @@
+---
+title: TUI
+description: Manage environments, hosts, services, secrets, SSH sessions, and live logs from Rocky's interactive terminal UI.
+icon: SquareTerminal
+---
+
+import tuiCockpit from '@/public/images/tui-cockpit.png';
+import tuiIdentityModal from '@/public/images/tui-identity-modal.png';
+
+Running `rocky` with no subcommand launches the interactive TUI (`ratatui`), giving you a single view of your entire fleet.
+
+```bash
+# Launch the TUI
+rocky
+
+# Launch with a specific SSH / Age identity key
+rocky -i ~/.ssh/id_ed25519
+```
+
+<img src={tuiCockpit.src} alt="Rocky TUI inspecting the gotrue service on app" className="rounded-lg border" />
+
+## Layout
+
+The TUI splits the terminal into two columns:
+
+- **Left column (38%):** Status (`1`), Environments & Hosts (`2`), Services (`3`), and Secrets (`4`).
+- **Right column (62%):** Details / Inspector (`0`) and Command Log (`m` or `<enter>` to maximize/restore).
+
+Press `<tab>` or `<backtab>` to cycle between panels, or jump directly with `0` through `4`.
+
+## Panel actions and keybindings
+
+<Tabs items={['Environments & Hosts (2)', 'Services (3)', 'Secrets (4)', 'Command Log']}>
+  <Tab value="Environments & Hosts (2)">
+    | Key | Action |
+    |---|---|
+    | `<space>` / `<enter>` | Expand or collapse environment node |
+    | `u` | Deploy selected environment (`rocky up`) |
+    | `c` | Run Nix flake check (`rocky check`) |
+    | `s` | Open SSH session into selected host |
+    | `l` | Stream `journalctl` logs from selected host |
+    | `e` | Edit configuration in `$EDITOR` |
+    | `J` | Join Tailscale mesh (`rocky mesh join`) |
+    | `n` | Create a new host, service, environment, or secret |
+  </Tab>
+  <Tab value="Services (3)">
+    | Key | Action |
+    |---|---|
+    | `l` | Stream service `journalctl` logs |
+    | `e` | Edit service module in `$EDITOR` |
+    | `n` | Create a new service module |
+  </Tab>
+  <Tab value="Secrets (4)">
+    | Key | Action |
+    |---|---|
+    | `<enter>` / `v` | View decrypted secret in-place |
+    | `e` | Decrypt, edit in `$EDITOR`, and re-encrypt on save |
+    | `i` | Set or change the `-i` identity key |
+    | `n` | Create a new encrypted `.age` secret |
+  </Tab>
+  <Tab value="Command Log">
+    | Key | Action |
+    |---|---|
+    | `j` / `k` or `<down>` / `<up>` | Scroll logs line by line |
+    | `<pageup>` / `<pagedown>` | Scroll 10 lines |
+    | `g` / `G` | Jump to oldest or newest log line |
+    | `m` / `<enter>` | Maximize or restore the log panel |
+    | `c` | Clear the command log buffer |
+  </Tab>
+</Tabs>
+
+<Callout type="info">
+  On the **Status** panel (`1`), press `c` to run a flake check or `u` to deploy the fleet. On the **Details** panel (`0`), press `e` to edit the currently inspected resource in `$EDITOR`.
+</Callout>
+
+## Managing secrets in the TUI
+
+Press `4` to focus the **Secrets** panel, then press `i` to set your SSH/Age identity key or `<enter>` / `v` to decrypt and view a secret:
+
+<img src={tuiIdentityModal.src} alt="Rocky TUI Secrets panel with the Set Identity Key (-i) modal open" className="rounded-lg border" />

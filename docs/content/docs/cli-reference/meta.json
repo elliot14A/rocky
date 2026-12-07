@@ -1,0 +1,12 @@
+{
+  "title": "CLI Reference",
+  "icon": "Terminal",
+  "root": true,
+  "pages": [
+    "index",
+    "init-and-up",
+    "env-and-host",
+    "service-and-secret",
+    "mesh-ssh-logs"
+  ]
+}

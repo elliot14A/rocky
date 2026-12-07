@@ -1,0 +1,186 @@
+---
+title: Supabase Fleet Example
+description: "Walkthrough of examples/supabase: a 3-host, 9-service NixOS fleet with replicated APIs, Tailscale routing, and scoped Agenix secrets."
+icon: Database
+---
+
+The `examples/supabase` directory in the Rocky repository runs a full Supabase stack split across three hosts (`edge`, `app`, and `db`) with nine NixOS services.
+
+<Callout type="warn" title="This example is wired for local testing, not Hetzner, out of the box">
+  The committed `fleet.nix` in this example doesn't set `provider` on any host, and every `hosts/<name>/disko.nix` / `hardware.nix` hardcodes `/dev/vda` (the device `rocky-box` QEMU VMs expose): it's meant to be run through [Local VM Testing](/guides/local-vm-testing) first. If you copy this example to deploy on Hetzner Cloud or another real provider, set `provider = "hetzner"` per host and change `/dev/vda` to `/dev/sda` (or just regenerate those two files with `rocky host new <name> --provider hetzner`). See [VPS Deployment Troubleshooting](/guides/troubleshooting) for this and other gotchas.
+</Callout>
+
+<Callout type="warn" title="Example template has drifted from the current base template">
+  `examples/supabase/lib/` and `examples/supabase/system/` are an older snapshot of `templates/base/`. They are missing the current systemd hardening defaults, `tailscale0`-scoped `prerouting` rules, Caddy port `80`/`443` collision-detection special-casing, and the `rocky_imds_block` firewall table. For new projects, scaffold with `rocky init` rather than copying `examples/supabase/lib/` directly.
+</Callout>
+
+## Topology
+
+```text
+Internet (80/443)
+   │
+   ▼
+┌──────────────────────────────┐
+│ edge                         │
+│ - caddy (TLS + reverse proxy)│
+│ - studio (:3000)             │
+│ - meta (:8080)               │
+└──────┬───────────────────────┘
+       │ Tailscale mesh (prod-app)
+       ▼
+┌──────────────────────────────┐
+│ app                          │
+│ - postgrest x3 (3000..3002)  │◄── nftables redirect on :3000
+│ - gotrue x2    (9999..10000) │◄── nftables redirect on :9999
+│ - storage x2   (5000..5001)  │◄── nftables redirect on :5000
+└──────┬───────────────────────┘
+       │ Tailscale mesh (prod-db)
+       ▼
+┌──────────────────────────────┐
+│ db                           │
+│ - postgres (:5432)           │
+│ - pgdog    (:6432)           │
+│ - rustic   (backups -> S3)   │
+└──────────────────────────────┘
+```
+
+## Fleet placement and config
+
+<Tabs items={['fleet.nix', 'env.nix', 'secrets.nix']}>
+  <Tab value="fleet.nix">
+    `environments/prod/fleet.nix` assigns each service, its replica count, and its base port:
+
+    ```nix title="examples/supabase/environments/prod/fleet.nix"
+    {
+      settings = {
+        domain = "prod.rocky.internal";
+        acmeEmail = "admin@prod.rocky.internal";
+      };
+
+      hosts = {
+        "db" = {
+          services = [ "postgres" "pgdog" "rustic" ];
+        };
+
+        "app" = {
+          services = {
+            "postgrest" = { replicas = 3; basePort = 3000; };
+            "gotrue"    = { replicas = 2; basePort = 9999; };
+            "storage"   = { replicas = 2; basePort = 5000; };
+          };
+        };
+
+        "edge" = {
+          services = {
+            "caddy"  = { };
+            "studio" = { };
+            "meta"   = { basePort = 8080; };
+          };
+        };
+      };
+    }
+    ```
+  </Tab>
+  <Tab value="env.nix">
+    Non-sensitive settings (schemas, signup flags, default project names, and database user) live in `environments/prod/env.nix`:
+
+    ```nix title="examples/supabase/environments/prod/env.nix"
+    {
+      postgrest = {
+        PGRST_DB_SCHEMAS = "public,storage";
+        PGRST_DB_ANON_ROLE = "anon";
+      };
+      storage = {
+        STORAGE_BACKEND = "file";
+        FILE_STORAGE_BACKEND_PATH = "/var/lib/storage";
+        GLOBAL_S3_BUCKET = "backups";
+      };
+      gotrue = {
+        GOTRUE_LOG_LEVEL = "info";
+        GOTRUE_DISABLE_SIGNUP = "false";
+      };
+      studio = {
+        DEFAULT_ORGANIZATION_NAME = "Default Organization";
+        DEFAULT_PROJECT_NAME = "Default Project";
+      };
+      meta = {
+        PG_META_DB_PORT = "5432";
+        PG_META_DB_NAME = "postgres";
+        PG_META_DB_USER = "supabase_admin";
+      };
+    }
+    ```
+  </Tab>
+  <Tab value="secrets.nix">
+    `environments/prod/secrets/secrets.nix` uses `recipientsFor` so each `.age` file is encrypted only for operators and the hosts running services that need it:
+
+    ```nix title="examples/supabase/environments/prod/secrets/secrets.nix"
+    {
+      "jwt.age".publicKeys            = recipientsFor [ "postgrest" "storage" "gotrue" "studio" ];
+      "postgres-creds.age".publicKeys = recipientsFor [ "postgres" "pgdog" "postgrest" "storage" "gotrue" "meta" ];
+      "pgdog-users.age".publicKeys    = recipientsFor [ "pgdog" ];
+      "rustic.age".publicKeys         = recipientsFor [ "rustic" ];
+      "tailscale-authkey.age".publicKeys = allHosts;
+    }
+    ```
+
+    - `edge` never receives `pgdog-users.age` or `rustic.age`.
+    - `db` never receives `jwt.age`.
+    - `caddy` has zero secret access.
+  </Tab>
+</Tabs>
+
+## The 9 services at a glance
+
+| Host | Service | Workload | Role |
+|---|---|---|---|
+| `edge` | `caddy` | Systemd | Terminates TLS on `80`/`443` and proxies `/rest/v1/*`, `/auth/v1/*`, `/storage/v1/*`, and `/` (Studio). |
+| `edge` | `studio` | Podman OCI | Supabase Studio UI (`supabase/studio`), talking to `meta` on `127.0.0.1:8080`. |
+| `edge` | `meta` | Podman OCI | `postgres-meta` API connecting to `postgres` on `prod-db:5432`. |
+| `app` | `postgrest` | Systemd (3 replicas) | REST API balanced on `:3000` via kernel `nftables`. |
+| `app` | `gotrue` | Systemd / OCI (2 replicas) | Auth service balanced on `:9999`. |
+| `app` | `storage` | Systemd / OCI (2 replicas) | S3-compatible object storage API balanced on `:5000`. |
+| `db` | `postgres` | Systemd | PostgreSQL listening on Tailscale (`100.64.0.0/10`) and `127.0.0.1`, with `postgresql-set-passwords` loading roles from Agenix. |
+| `db` | `pgdog` | Systemd | Connection pooler on `:6432` forwarding to `127.0.0.1:5432`. |
+| `db` | `rustic` | Systemd oneshot | Runs `pg_dump` and backs up to `http://${serviceHost "storage"}:5000/storage/v1/s3` over Tailscale. |
+
+See [systemd vs. Podman](/services/systemd-vs-podman) for how these two workload types differ, and [Replicas & Load Balancing](/services/replicas-and-load-balancing) for how `nftables` balances traffic across `postgrest`, `gotrue`, and `storage`.
+
+## How `serviceHost` connects `edge` to `app`
+
+In `services/caddy.nix`, Caddy resolves each upstream by service name:
+
+```nix title="examples/supabase/services/caddy.nix"
+postgrestHost = serviceHost "postgrest"; # -> "prod-app" (remote over Tailscale)
+gotrueHost    = serviceHost "gotrue";    # -> "prod-app" (remote over Tailscale)
+storageHost   = serviceHost "storage";   # -> "prod-app" (remote over Tailscale)
+studioHost    = serviceHost "studio";    # -> "127.0.0.1" (co-located on edge)
+```
+
+Because `studio` is on `edge`, `serviceHost "studio"` returns `127.0.0.1`. Meanwhile, `postgrest`, `gotrue`, and `storage` resolve to `prod-app` over Tailscale, where `nftables` distributes incoming connections across their local replica ports.
+
+## Deploy this example
+
+<Steps>
+<Step>
+### Copy and configure
+
+Copy `examples/supabase`, add your operator SSH public key to `keys.nix`, and update `domain` and `acmeEmail` in `environments/prod/fleet.nix`.
+
+</Step>
+<Step>
+### Create secrets
+
+Create the five `.age` secrets under `environments/prod/secrets/` (`jwt`, `postgres-creds`, `pgdog-users`, `rustic`, `tailscale-authkey`) using `rocky secret new`.
+
+</Step>
+<Step>
+### Check and deploy
+
+```bash
+rocky check
+rocky up prod
+```
+
+</Step>
+</Steps>

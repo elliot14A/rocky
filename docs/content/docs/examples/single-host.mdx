@@ -1,0 +1,130 @@
+---
+title: Single-Host Web App
+description: The simplest real fleet, one host, Caddy in front of one systemd service, no replicas, no cross-host traffic.
+icon: Server
+---
+
+This is the smallest fleet that looks like something you'd actually run in production: a single VPS running Caddy in front of one application service. It's exactly what [Quickstart](/getting-started/quickstart) builds, with `caddy` added in front and a real domain configured. Read this first if you want the minimal mental model before jumping into the 3-host [Supabase example](/examples/supabase).
+
+## Topology
+
+```text
+Internet (80/443)
+   │
+   ▼
+┌──────────────────────────────┐
+│ 001                           │
+│ - caddy (TLS + reverse proxy)│
+│ - api (:8000, 127.0.0.1)     │
+└──────────────────────────────┘
+```
+
+Both services run on the same host, so `serviceHost "api"` resolves to `127.0.0.1`: there is no Tailscale mesh hop on the data path at all (see [Service Discovery](/services/service-discovery) for how `serviceHost` resolves local vs. remote targets). The mesh is still used for `rocky ssh`, `rocky logs`, and `deploy-rs` pushes from your workstation.
+
+## Fleet placement and config
+
+<Tabs items={['fleet.nix', 'services/api.nix', 'secrets.nix']}>
+  <Tab value="fleet.nix">
+    ```nix title="environments/prod/fleet.nix"
+    {
+      settings = {
+        domain = "example.com";
+        acmeEmail = "ops@example.com";
+      };
+
+      hosts."001" = {
+        provider = "hetzner";
+        services = [ "caddy" "api" ];
+      };
+    }
+    ```
+  </Tab>
+  <Tab value="services/api.nix">
+    Scaffolded with `rocky service new api --env prod --host 001`, then filled in:
+
+    ```nix title="services/api.nix"
+    { pkgs, serviceHost, ... }:
+    {
+      systemd.services.api = {
+        wantedBy = [ "multi-user.target" ];
+        environment.DATABASE_URL = "postgres://localhost/app";
+        serviceConfig = {
+          ExecStart = "${pkgs.my-api}/bin/api --port 8000";
+          DynamicUser = true;
+          ProtectSystem = "strict";
+        };
+      };
+    }
+    ```
+
+    `services/caddy.nix` ships from the `base` template already: it proxies to `http://${serviceHost "api"}:8000`, which resolves to `127.0.0.1:8000` here since both services are on host `001`.
+  </Tab>
+  <Tab value="secrets.nix">
+    ```nix title="environments/prod/secrets/secrets.nix"
+    {
+      "tailscale-authkey.age".publicKeys = allHosts;
+      "api-secret.age".publicKeys = recipientsFor [ "api" ];
+    }
+    ```
+
+    Create both with `rocky secret new`:
+
+    ```bash
+    rocky secret new tailscale-authkey --env prod --all-hosts
+    rocky secret new api-secret --env prod -s api
+    ```
+  </Tab>
+</Tabs>
+
+## Deploy this example
+
+<Steps>
+<Step>
+### Scaffold it
+
+```bash
+rocky init my-app && cd my-app
+```
+
+Add your own public key to the empty `keys.nix` Rocky just created (required before you create any secret or host, see [Quickstart](/getting-started/quickstart#add-your-ssh-key-as-an-operator) if you haven't done this before). Then:
+
+```bash
+rocky env new prod
+rocky host new 001 --env prod --provider hetzner
+rocky service new api --env prod --host 001
+```
+
+Then add `"caddy"` to host `001`'s `services` list in `fleet.nix` and set `settings.domain`/`settings.acmeEmail` as shown above.
+
+</Step>
+<Step>
+### Create secrets
+
+```bash
+rocky secret new tailscale-authkey --env prod --all-hosts
+rocky secret new api-secret --env prod -s api
+```
+
+</Step>
+<Step>
+### Check and deploy
+
+```bash
+rocky check
+rocky up prod --target 001=<rescue-ip>
+```
+
+For a zero-cost dry run first, swap the real rescue IP for a `rocky-box` VM exactly as in [Quickstart](/getting-started/quickstart): only the `--provider` and target IP change between the two.
+
+</Step>
+</Steps>
+
+## Where to next
+
+<Cards>
+  <Card
+    title="3-Host Supabase Fleet"
+    href="/examples/supabase"
+    description="The same model with replicas, cross-host serviceHost resolution, and more services."
+  />
+</Cards>

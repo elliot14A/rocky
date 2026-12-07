@@ -1,0 +1,101 @@
+---
+title: VPS Deployment Troubleshooting
+description: Field-tested gotchas running rocky up against real cloud VPS providers, especially Hetzner Cloud ARM (CAX/Ampere) instances.
+icon: Wrench
+---
+
+These are issues reported running the [Supabase example](/examples/supabase) against real Hetzner Cloud VPS instances, most of them specific to deploying from an `x86_64` workstation onto an `aarch64` (ARM / Ampere `CAX`) target. If you only deploy `x86_64` to `x86_64`, you'll mostly hit #3 and #4.
+
+## 1. `PEFILE: Unsigned PE binary` / `Kexec failed` during `rocky up` (Ubuntu rescue images)
+
+**Symptom:** On a Hetzner Ubuntu ARM64 rescue image (`7.0.0-44-generic`), `rocky up` fails inside `nixos-anywhere` at the `Switching system into kexec` phase with `PEFILE: Unsigned PE binary` and `Kexec failed`, even with Secure Boot disabled (`cat /sys/kernel/security/lockdown` reports `[none]`).
+
+**Root cause:** `rocky up` shells out to plain `nixos-anywhere --flake <fleet>#<host> ...` with no kexec-related flags (see `install.rs`'s `build_install_args`). Rocky doesn't control or influence the kexec step at all. The rescue image's own kernel was built with `CONFIG_KEXEC_IMAGE_VERIFY_SIG=y`, which makes `kexec_file_load` reject `nixos-anywhere`'s unsigned NixOS kexec PE image regardless of the Secure Boot/lockdown state.
+
+**Fix:** This is a property of the rescue image's kernel, not something `rocky up` can work around. Either:
+- Boot the VPS into a **Debian 12** base/rescue image instead of Ubuntu, or
+- Use **Hetzner Rescue Mode** (Linux 64-bit) rather than a stock Ubuntu cloud image, before running `rocky up`.
+
+<Callout type="info">
+  This is a `nixos-anywhere` + rescue-kernel interaction, not a Rocky-specific bug: if you hit it outside Hetzner too, the same fix (switch to a rescue/live image whose kernel doesn't enforce kexec signature verification) applies.
+</Callout>
+
+## 2. Architecture mismatch (`aarch64` vs. `x86_64`) and `binfmt` requirements
+
+**Symptom:** Deploying to Hetzner `CAX` (Ampere, `aarch64-linux`) instances fails or silently builds the wrong architecture when run from an `x86_64-linux` workstation.
+
+**Root cause:** `lib/default.nix` resolves each host's build architecture as `systemArchitecture = hostConfig.system or "x86_64-linux"`: if you don't set `system = "aarch64-linux";` on that host in `fleet.nix`, Rocky builds an `x86_64-linux` closure and tries to install it on an ARM machine.
+
+```nix title="environments/prod/fleet.nix"
+hosts."cax-01" = {
+  provider = "hetzner";
+  system = "aarch64-linux"; # required for Hetzner CAX / Ampere
+  services = [ "caddy" "api" ];
+};
+```
+
+Once `system` is set correctly, building an `aarch64-linux` closure *from* an `x86_64-linux` workstation additionally requires cross-compilation support:
+
+- **On NixOS:** `boot.binfmt.emulatedSystems = [ "aarch64-linux" ];`
+- **On non-NixOS distros** (Arch, CachyOS, etc.): install `qemu-user-static-binfmt` and add `extra-platforms = aarch64-linux` to `/etc/nix/nix.conf`.
+- Or configure a remote `aarch64-linux` builder instead of emulating locally.
+
+**Recommendation:** If you're deploying from an `x86_64` machine and don't need `binfmt` emulation or a remote builder, prefer `x86_64` VPS shapes (Hetzner `CX22`/`CX23`, etc.) with a Debian 12 base. This also sidesteps gotcha #1 entirely.
+
+## 3. Disk device mismatch (`/dev/vda` vs. `/dev/sda`)
+
+**Symptom:** `disko` partitions the wrong (or a nonexistent) block device, or the installed system fails to boot because GRUB was installed to a device that doesn't match the actual disk.
+
+**Root cause:** The shared partition template (`templates/partitions/disko.nix`) and the Hetzner provider module (`templates/providers/hetzner/hardware.nix`) both correctly default to `/dev/sda` for standard cloud VPS. **However, the committed [Supabase example](/examples/supabase) hardcodes `/dev/vda` directly in every host's `disko.nix` and `hardware.nix`**, and its `fleet.nix` doesn't set `provider = "hetzner"` on any host. It was built and tested against local `rocky-box` QEMU VMs, which do expose their disk as `/dev/vda`. Copying the example as-is onto Hetzner Cloud (or any provider exposing `/dev/sda`) without editing these files will target the wrong device.
+
+<Callout type="warn" title="Check the example before deploying it to real cloud">
+  If you're adapting `examples/supabase` for Hetzner, set `provider = "hetzner"` on each host in `fleet.nix` and change `/dev/vda` to `/dev/sda` in every `hosts/<name>/disko.nix` and `hosts/<name>/hardware.nix`, or just delete those two files per host and let `rocky host new <name> --provider hetzner` regenerate them from the correct provider template.
+</Callout>
+
+**Fix / prevention, for any provider:**
+1. Boot into rescue mode and run `lsblk` on the target to confirm the real device name (`/dev/sda`, `/dev/vda`, `/dev/nvme0n1`, ...).
+2. Make sure `disko.devices.disk.main.device` in `hosts/<name>/disko.nix` matches exactly.
+3. Make sure `boot.loader.grub.devices` in `hosts/<name>/hardware.nix` matches too (or is `[ "nodev" ]` if you're using the `default` provider's EFI-only GRUB config).
+
+## 4. One identity key across all phases, and stale local Tailscale/mesh state
+
+**Symptom:** `rocky up` fails partway through (Agenix rekeying, the `nixos-anywhere` rescue SSH connection, or the post-install `deploy-rs` SSH connection) with an authentication or host-key error, especially right after switching a host from a local `rocky-box` VM to a real cloud VPS.
+
+**Root cause:** `rocky up` threads a single `-i`/`--identity` key (or your SSH client's default identity, if you don't pass one) through all three phases: Agenix rekeying, `nixos-anywhere`'s rescue connection (`root@<ip>`), and `deploy-rs`'s post-install connection (`rocky@<env>-<host>`, authorized only via keys listed in root `keys.nix`). Two specific ways this breaks:
+
+- The VPS was provisioned by your cloud provider with a *different* initial root SSH key than the one in your fleet's root `keys.nix`: the rescue-phase connection fails, or it succeeds but the later `deploy-rs` connection doesn't (see the key-matching table in [Adding a Host](/guides/add-a-host)).
+- Root `keys.nix` is still empty (common on a very first run). `rocky-box` itself falls back to this exact file: it checks `./keys.nix` in your current directory first and authorizes whatever operator keys it finds there for the rescue VM, generating a one-off ephemeral keypair only if that file is empty or missing. An empty `keys.nix` also means **any secret you create with `--all-hosts` or `-s` before a host exists has zero recipients and fails immediately** ("no valid recipient public keys found"). Add your own key to `keys.nix` before doing anything else (see [Quickstart](/getting-started/quickstart#add-your-ssh-key-as-an-operator)).
+
+**Fix:**
+- Before running `rocky up`, make sure the public key matching your `-i` identity (or your default `~/.ssh/id_ed25519`) is both (a) authorized on `root@<rescue-ip>` at your provider and (b) already present in root `keys.nix`: pick the same key at both places.
+- Each host also gets a pinned `known_hosts` file at `.rocky/<env>-<host>.known_hosts` in your fleet repo. If you previously bootstrapped the same host name against a local `rocky-box` VM and are now pointing it at a real server, **delete the stale `.rocky/<env>-<host>.known_hosts` entry**: the pinned host key from the old VM will not match the new server and SSH will refuse to connect.
+- If you were using a self-hosted Headscale server for local mesh testing (for example, reachable from `rocky-box` VMs at `http://10.0.2.2:8080` via QEMU's user-mode NAT gateway), **remove `settings.tailscaleLoginServer` from `fleet.nix`** before deploying to real cloud hosts so they join Tailscale's real coordination server instead. Regenerate `tailscale-authkey.age` with a reusable, **tagged** key from the tailnet you actually want ([Quickstart](/getting-started/quickstart#create-the-tailscale-auth-key-secret)), and make sure your own workstation's `tailscaled` is logged into that same tailnet (`tailscale status`) before running `rocky mesh join` or `rocky ssh`.
+
+<Callout type="warn" title="Don't skip the tag mid-migration">
+  Even when regenerating `tailscale-authkey.age` in a hurry during migration from local VMs to real cloud hosts, keep the tag on the key. Without a tag, every host you move over will be exposed to silent ~180-day node key expiry again.
+</Callout>
+
+## See also
+
+<Cards>
+  <Card
+    title="Adding a Host to an Existing Fleet"
+    href="/guides/add-a-host"
+    description="The key-matching table and worked flow these gotchas assume."
+  />
+  <Card
+    title="Environments & Hosts: Deploying to a real server"
+    href="/guides/environments-and-hosts#deploying-to-a-real-server"
+    description="The provider/target-IP checklist this page's gotchas slot into."
+  />
+  <Card
+    title="Team Access"
+    href="/guides/team-access"
+    description="How keys.nix, operator identity, and rekeying actually work."
+  />
+  <Card
+    title="Running Rocky in CI/CD"
+    href="/guides/ci-cd"
+    description="Automate rocky up once your manual deploy is reliable."
+  />
+</Cards>

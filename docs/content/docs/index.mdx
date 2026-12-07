@@ -1,0 +1,54 @@
+---
+title: What is Rocky?
+description: "Rocky is a NixOS fleet deployment tool written in Rust: compile-time service placement, Tailscale mesh networking, and per-service Agenix secrets, with no Kubernetes, etcd, or control plane."
+icon: Sparkles
+---
+
+Rocky does not invent a new orchestrator or runtime control plane. It ties together proven NixOS primitives (Disko, `nixos-anywhere`, `agenix`, Tailscale, `nftables`, and `deploy-rs`) behind one declarative `fleet.nix` and a Rust CLI/TUI. You declare hosts and services in a Git repository of Nix modules, and Rocky bootstraps blank machines, wires up a private Tailscale mesh, scopes encrypted secrets per service, and deploys changes.
+
+```bash
+rocky init my-fleet && cd my-fleet
+rocky env new prod && rocky host new 001 --env prod
+rocky up prod
+```
+
+## Where to next
+
+<Cards>
+  <Card
+    title="Quickstart"
+    href="/getting-started/quickstart"
+    description="Create a fleet and deploy your first host to a free local test VM in a few minutes."
+  />
+  <Card
+    title="Essentials"
+    href="/getting-started/essentials"
+    description="The six nouns you need: environment, host, service, operator key, host key, secret."
+  />
+  <Card
+    title="System Topology"
+    href="/architecture"
+    description="The full diagram: network zones, Day 0 bootstrap, and Day 2+ deploys."
+  />
+  <Card
+    title="Supabase Fleet Example"
+    href="/examples/supabase"
+    description="This architecture applied to a 3-host, 9-service Supabase stack."
+  />
+  <Card
+    title="TUI"
+    href="/guides/tui"
+    description="Run rocky with no arguments to inspect hosts, edit secrets, stream logs, and deploy."
+  />
+  <Card
+    title="Rocky vs. other tools"
+    href="/comparisons"
+    description="How Rocky differs from Colmena, deploy-rs, NixOps, Kubernetes, and Coolify."
+  />
+</Cards>
+
+## What Rocky is not
+
+Rocky intentionally has no runtime control plane: no etcd/Raft cluster, no scheduler that reshuffles workloads on failure, and no autoscaler. Placement is resolved once, at Nix evaluation time, and stays fixed until you redeploy.
+
+There is also no CLI lock-in. `flake.nix` exports standard `nixosConfigurations.<env>-<host>` and `deploy.nodes.<env>-<host>` flake outputs computed directly from `fleet.nix`, and the CLI shells out to upstream tools (`nixos-anywhere`, `deploy-rs`, `agenix`). You can edit `.nix` files by hand and run those tools directly without ever invoking `rocky`. See [Rocky vs. other tools](/comparisons) for the full trade-off comparison against Kubernetes, Nomad, and plain Nix deployment tools.

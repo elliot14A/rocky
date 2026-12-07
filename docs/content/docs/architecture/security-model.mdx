@@ -1,0 +1,32 @@
+---
+title: Security Model
+description: Firewall defaults, SSH lockdown, bootstrap hardening, and per-service Agenix secret scoping.
+icon: ShieldCheck
+---
+
+Every server managed by Rocky ships with strict defaults. This page covers security specifically: for the full list of what's installed (not just the hardening), see [Host Baseline](/architecture/host-baseline).
+
+- **Default-deny firewall:** `networking.firewall.allowedTCPPorts` starts empty; only `41641/udp` (Tailscale) and, on hosts running `caddy`, `80/tcp`/`443/tcp` are allowed. Any other public TCP port requires `allowPublicPorts = true` or Nix evaluation fails outright (see [Exposing public ports](/guides/environments-and-hosts#exposing-public-ports)).
+- **Cloud metadata (IMDS) blocking:** An `nftables` table (`rocky_imds_block`) drops all traffic to `169.254.169.254` (the AWS/GCP/Hetzner/Oracle instance metadata endpoint) in both the `output` and `forward` chains, except from UID 0 on `output`, so the OS itself can still use it during boot. This stops a compromised workload or container from reading the host's cloud-provider credentials or instance metadata over the link-local IMDS endpoint.
+- **SSH reachable only over the mesh in practice:** `tailscale0` is a `trustedInterfaces` entry in the firewall, so all traffic on it (including port 22) is allowed; every other interface has no port 22 rule, so public-interface SSH is default-denied the same as everything else. `PasswordAuthentication`, `KbdInteractiveAuthentication`, and `PermitRootLogin` are all disabled, and `MaxAuthTries = 3`.
+- **Hardened bootstrap SSH:** Temporary rescue connections during `rocky up` set `ForwardAgent=no`, `UserKnownHostsFile=/dev/null`, and `StrictHostKeyChecking=accept-new`.
+- **Kernel network hardening:** `boot.kernel.sysctl` enables TCP SYN cookies, reverse-path filtering (anti IP-spoofing) on all interfaces, disables accepting ICMP redirects, and logs "martian" packets (impossible source addresses).
+- **Brute-force protection:** `fail2ban` is enabled fleet-wide, covering SSH by default.
+- **Least-privilege secrets:** Agenix decrypts `.age` files into root-owned tmpfs at `/run/agenix/`. `secrets.nix` limits each secret to operators and the hosts running services that need it.
+- **Safe Nix file edits:** CLI edits stage changes in a temporary file, check syntax with `nix-instantiate --parse`, and replace the target file atomically only if parsing succeeds.
+
+<Callout type="warn" title="Mesh membership doesn't silently expire, if you tag the auth key">
+  A host's Tailscale node key expires by default after ~180 days, which would otherwise make it drop off the mesh (and therefore unreachable via `rocky ssh`, `rocky logs`, or `deploy-rs`) with no warning. Generating `tailscale-authkey.age` as a **tagged** auth key (see [Quickstart](/getting-started/quickstart#create-the-tailscale-auth-key-secret)) disables this expiry automatically and permanently for every host that joins with it: this is Tailscale's own ACL mechanism, not Rocky code, and it requires no ongoing maintenance.
+</Callout>
+
+<Callout type="info" title="Swap can't leak secrets to disk">
+  Rocky's partition template enables compressed, RAM-backed `zramSwap` by default (never touches disk). If you add a real disk-backed swap partition instead, `disko.nix` carries a hard assertion requiring `randomEncryption` or an already-encrypted `/dev/mapper` device, specifically so Agenix secrets resident in RAM can't be paged out to plaintext on disk.
+</Callout>
+
+<Callout type="warn" title="The rocky operator user is also a trusted Nix user">
+  `nix.settings.trusted-users = [ "root" "rocky" ]` on every host. Since every operator key logs in as `rocky` ([Team Access](/guides/team-access)), any operator can use Nix flags that are normally root-only (like `--option substituters`) on the box itself, consistent with operators already having passwordless `sudo`, but worth knowing if you're reasoning about the box's trust boundary.
+</Callout>
+
+<Callout type="info" title="What this does not include">
+  Rocky does not run unattended OS/security patching, an intrusion detection system beyond `fail2ban`'s default SSH jail, or any anti-malware scanning. Patching the OS and NixOS itself happens the same way every other change does: by editing your Nix config and running `rocky up`.
+</Callout>

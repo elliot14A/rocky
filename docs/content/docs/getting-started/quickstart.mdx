@@ -1,0 +1,187 @@
+---
+title: Quickstart
+description: Create a fleet, bootstrap a fresh cloud VPS, and run rocky up end-to-end.
+icon: Rocket
+---
+
+This walkthrough takes a fresh cloud VPS (such as a Hetzner Cloud `x86_64` instance) from a blank machine to a running NixOS host wired into a private Tailscale mesh.
+
+## Prerequisites
+
+- `rocky` installed (see [Installation](/getting-started/installation))
+- A fresh VPS (for example, Hetzner Cloud `CX22` on Debian 12 or Rescue Mode) with your SSH public key added at creation time so you can reach `root@<server-ip>`
+- A [Tailscale](https://tailscale.com) account and a **reusable, pre-approved auth key with Tags enabled** ([generate one here](https://login.tailscale.com/admin/settings/keys)), see the callout in Step 5 before generating it
+
+<Callout type="info">
+  Want to try Rocky locally without a cloud VPS first? See [Local VM Testing](/guides/local-vm-testing) for running against `rocky-box` QEMU VMs.
+</Callout>
+
+<Steps>
+<Step>
+### Create a fleet repository
+
+```bash
+rocky init my-fleet
+cd my-fleet
+```
+
+This scaffolds `flake.nix`, `keys.nix`, `lib/`, `services/`, and `system/` from the `base` template.
+
+</Step>
+<Step>
+### Add your SSH key as an operator
+
+<Callout type="warn" title="Don't skip this step">
+  The root `keys.nix` Rocky just scaffolded is empty. You need at least one operator key in it *before* you create any secret or host: it's what grants you SSH access to every box (as the shared `rocky` user) and it's the first Age recipient for every encrypted secret. Skip this and `rocky secret new --all-hosts` fails immediately with "no valid recipient public keys found," because there's nothing to encrypt for yet.
+</Callout>
+
+```bash
+# Skip this if you already have ~/.ssh/id_ed25519
+ssh-keygen -t ed25519 -C "you@laptop" -f ~/.ssh/id_ed25519
+```
+
+Paste the contents of `~/.ssh/id_ed25519.pub` into `keys.nix`:
+
+```nix title="keys.nix"
+{
+  you = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5... you@laptop";
+}
+```
+
+Use the same SSH keypair here that you added to your VPS provider for `root@<server-ip>`, so `rocky up` can use one identity across both the initial install and subsequent `deploy-rs` pushes.
+
+</Step>
+<Step>
+### Add an environment and a host
+
+```bash
+rocky env new prod
+rocky host new 001 --env prod --provider hetzner
+```
+
+This creates `environments/prod/{fleet.nix, env.nix, keys.nix, secrets/}` and registers host `001` in `fleet.nix` with `provider = "hetzner"` (swap `hetzner` for `oracle`, `gvm`, or `default` if you are on another provider).
+
+</Step>
+<Step>
+### Add a service and assign it to the host
+
+```bash
+rocky service new api --env prod --host 001
+```
+
+This creates `services/api.nix` and adds `"api"` to host `001`'s `services` list in `environments/prod/fleet.nix` automatically.
+
+</Step>
+<Step>
+### Create the Tailscale auth key secret
+
+<Callout type="warn" title="Don't skip this step">
+  `environments/prod/secrets/secrets.nix` already declares `tailscale-authkey.age` for every host (it ships in the `base` template). If this secret doesn't exist, the host still boots, but it can't join the Tailscale mesh, and `rocky up` actively waits up to 60 seconds for mesh connectivity after installing, then fails. This is the #1 thing that trips up a first run.
+</Callout>
+
+<Callout type="info" title="Tag the key so hosts never silently fall off the mesh later">
+  By default, a Tailscale node's key expires after ~180 days: when that happens on a host that's already deployed, `rocky ssh`, `rocky logs`, and deploy-rs pushes all start failing with no warning. Tailscale's fix for exactly this case is tags, not Rocky code: a device that authenticates with a tag gets node key expiry **disabled automatically, permanently**.
+
+  Before generating the key, add two tags to your tailnet's ACL policy file (admin console → **Access controls**), a shared `tag:rocky` plus one tag per environment, so `dev` and `prod` auth keys stay distinguishable:
+
+  ```json
+  {
+    "tagOwners": {
+      "tag:rocky": [],
+      "tag:dev": [],
+      "tag:prod": []
+    }
+  }
+  ```
+
+  Then, when you generate the auth key below, enable **Tags** and select both `tag:rocky` and `tag:prod` (this walkthrough uses the `prod` environment). When you create a key for another environment later, tag it `tag:rocky` + that environment's tag instead. That's it: no further action, no renewal, nothing on Rocky's side to configure.
+
+  If your tailnet still has the default wide-open ACL (`{"action": "accept", "src": ["*"], "dst": ["*:*"]}`), you're done. If you've written more restrictive ACLs, also add a rule granting operators access to the tag, since `autogroup:self` does **not** cover tagged devices:
+
+  ```json
+  {"action": "accept", "src": ["autogroup:member"], "dst": ["tag:rocky:*"]}
+  ```
+</Callout>
+
+```bash
+rocky secret new tailscale-authkey --env prod --all-hosts
+```
+
+Paste your Tailscale auth key when prompted (input is hidden). `--all-hosts` encrypts it for every host in the `prod` environment plus your operator key.
+
+</Step>
+<Step>
+### Check the Nix configuration
+
+```bash
+rocky check
+```
+
+<Callout type="info">
+  If you have other secrets declared but not yet created, add `--mock-secrets` to generate temporary placeholder files just for this check.
+</Callout>
+
+</Step>
+<Step>
+### Bootstrap and deploy
+
+Point `rocky up` at your VPS's public IP:
+
+```bash
+rocky up prod --target 001=<server-ip>
+```
+
+Rocky generates a host SSH key locally, records its public key in `environments/prod/keys.nix`, and rekeys secrets (all *before* touching the server), so the `tailscale-authkey.age` ciphertext the host will decrypt at boot is already valid for it. Only then does it wipe the disk with Disko, install NixOS via `nixos-anywhere` (injecting that same host key), and wait for the host to come up on the Tailscale mesh.
+
+</Step>
+</Steps>
+
+## You now have a live NixOS host
+
+Confirm it's reachable over the private mesh:
+
+```bash
+rocky mesh join --env prod   # join the mesh from your workstation too, if you haven't already
+rocky ssh prod 001
+```
+
+From now on, you do not need `--target`: subsequent `rocky up prod` runs deploy updates directly over Tailscale (`prod-001`) using `deploy-rs`.
+
+## Where to next
+
+<Cards>
+  <Card
+    title="Essentials"
+    href="/getting-started/essentials"
+    description="The 6 nouns you now have hands-on experience with: environment, host, service, operator key, host key, and secret."
+  />
+  <Card
+    title="Environments & Hosts"
+    href="/guides/environments-and-hosts"
+    description="Go deeper on fleet.nix, providers, and exposing public ports."
+  />
+  <Card
+    title="Services Overview"
+    href="/services"
+    description="systemd vs. Podman, serviceHost, replica load balancing, and port rules."
+  />
+  <Card
+    title="VPS Deployment Troubleshooting"
+    href="/guides/troubleshooting"
+    description="Rescue kernel kexec errors, aarch64 builds, and disk device mismatches."
+  />
+</Cards>
+
+## Common questions
+
+<Accordions>
+  <Accordion title="Why does rocky up require Tailscale?">
+    Day-2 deploys, `rocky ssh`, and `rocky logs` all travel over the private Tailscale mesh (`tailscale0`), never a public IP. `rocky up` checks mesh connectivity right after install specifically so you find out immediately if a host failed to join, rather than discovering it on your next deploy.
+  </Accordion>
+  <Accordion title="What happens if a deployment breaks a service?">
+    `deploy-rs` activates the new NixOS generation with a health-check window (Magic Rollback). If activation fails or SSH connectivity drops, it automatically rolls back to the previous working generation.
+  </Accordion>
+  <Accordion title="A host that's been running fine for months suddenly can't be reached: why?">
+    Its Tailscale node key likely expired (default ~180 days), silently dropping it off the mesh. This is why the auth key used in this walkthrough should be tagged: see the callout in [Create the Tailscale auth key secret](#create-the-tailscale-auth-key-secret) above. For an already-affected host, regenerate `tailscale-authkey.age` with the tagged key and run `rocky mesh join --force-reauth` on that host once to pick it up permanently.
+  </Accordion>
+</Accordions>

@@ -1,0 +1,95 @@
+---
+title: init, up & check
+description: Initialize a fleet repository, validate Nix flake checks, and bootstrap or deploy hosts.
+icon: Play
+---
+
+## `rocky init`
+
+Initialize a new fleet from the official GitHub templates catalog.
+
+```bash
+rocky init [PATH] [OPTIONS]
+```
+
+<TypeTable
+  type={{
+    PATH: {
+      description: 'Target directory for the new fleet.',
+      type: 'string',
+      default: '"rocky"',
+    },
+    '--template, -t': {
+      description: 'Template name from the catalog.',
+      type: 'string',
+      default: '"base"',
+    },
+    '--force, -f': {
+      description: 'Overwrite existing files in the target directory.',
+      type: 'boolean',
+      default: 'false',
+    },
+  }}
+/>
+
+---
+
+## `rocky up`
+
+Bootstrap pending hosts via `nixos-anywhere`, rekey Agenix secrets, and deploy NixOS closures via `deploy-rs`.
+
+```bash
+rocky up <ENVIRONMENT> [OPTIONS]
+```
+
+<TypeTable
+  type={{
+    ENVIRONMENT: {
+      description: 'Target environment name (for example prod or staging).',
+      type: 'string',
+      required: true,
+    },
+    '--target, -t': {
+      description: 'Comma-separated host=ip[:port] mappings for pending hosts.',
+      type: 'string[]',
+    },
+    '--identity, -i': {
+      description: 'Path to SSH private key for authentication.',
+      type: 'path',
+    },
+    '--yes, -y': {
+      description: 'Skip interactive confirmation.',
+      type: 'boolean',
+      default: 'false',
+    },
+    '--non-interactive': {
+      description: 'Disable interactive prompts (requires --target for pending hosts).',
+      type: 'boolean',
+      default: 'false',
+    },
+    '--concurrency, -c': {
+      description: 'Maximum concurrent host installs or deployments.',
+      type: 'number',
+    },
+  }}
+/>
+
+---
+
+## `rocky check`
+
+Validate fleet configurations and run `nix flake check`.
+
+```bash
+rocky check [OPTIONS]
+```
+
+<TypeTable
+  type={{
+    '--mock-secrets': {
+      description: 'Create temporary placeholder .age files for missing secrets during evaluation.',
+      type: 'boolean',
+      default: 'false',
+    },
+  }}
+/>

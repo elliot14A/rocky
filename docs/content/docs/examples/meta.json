@@ -1,0 +1,6 @@
+{
+  "title": "Examples",
+  "icon": "Code",
+  "root": true,
+  "pages": ["index", "single-host", "supabase"]
+}

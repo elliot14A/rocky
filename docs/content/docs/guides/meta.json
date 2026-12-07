@@ -1,0 +1,15 @@
+{
+  "title": "Guides",
+  "icon": "BookOpen",
+  "root": true,
+  "pages": [
+    "environments-and-hosts",
+    "add-a-host",
+    "secrets-and-ssh",
+    "team-access",
+    "local-vm-testing",
+    "troubleshooting",
+    "ci-cd",
+    "tui"
+  ]
+}

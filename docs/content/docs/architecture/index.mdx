@@ -1,0 +1,122 @@
+---
+title: System Topology
+description: How Rocky divides every host into three network zones with build-time resolved routing, and what happens end-to-end when you run rocky up.
+icon: Network
+---
+
+Rocky turns a Git repository of Nix modules into a running multi-server fleet without Kubernetes, etcd, Nomad, or background cluster agents. This page is the full picture; for any single mechanism, follow the "Learn more" links to its dedicated page rather than re-reading the explanation here.
+
+## Full system diagram
+
+```text
+  OPERATOR WORKSTATION / CI RUNNER
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │ 1. rocky check / rocky up <env>                                     │
+  │    - Evaluates flake.nix + fleet.nix + services/*.nix               │
+  │    - Resolves serviceHost("svc"): same host -> 127.0.0.1            │
+  │                                   other host -> <env>-<host>        │
+  │    - Scopes Age recipients per service from keys.nix                │
+  └──────────┬───────────────────────────────────────────┬──────────────┘
+             │ Day 0 (new host, rescue IP)               │ Day 2+ (over tailscale0)
+             │ nixos-anywhere + Disko                    │ deploy-rs SSH (rocky@<env>-<host>)
+             ▼                                           ▼
+  ┌─────────────────────────┐                 ┌─────────────────────────────────────────┐
+  │ Zone 1: Public Edge     │                 │ Zone 2: Private Mesh (tailscale0)       │
+  │ Host: "edge"            │                 │ CGNAT 100.64.0.0/10 (WireGuard)         │
+  │                         │                 │                                         │
+  │ Internet ──▶ :80 / :443 │                 │ Host: "app"                             │
+  │   ┌──────────────────┐  │  prod-app:3000  │   ┌───────────────────────────────────┐ │
+  │   │ Caddy            │──┼─────────────────┼──▶│ nftables redirect (prerouting/output)│ │
+  │   │ (TLS + proxy)    │  │                 │   │ :3000 -> :3000, :3001, :3002      │ │
+  │   └────────┬─────────┘  │                 │   └──────┬──────────┬──────────┬──────┘ │
+  │            │ 127.0.0.1  │                 │          ▼          ▼          ▼        │
+  │            ▼            │                 │       api[0]     api[1]     api[2]      │
+  │   ┌──────────────────┐  │                 │   (systemd units or Podman --net=host)  │
+  │   │ Co-located svc   │  │                 └────────────────────┬────────────────────┘
+  │   │ (e.g. studio)    │  │                                      │ prod-db:5432
+  │   └──────────────────┘  │                                      ▼
+  └─────────────────────────┘                 ┌─────────────────────────────────────────┐
+                                              │ Host: "db"                              │
+  ┌─────────────────────────────────────────┐ │   ┌───────────────────────────────────┐ │
+  │ Zone 3: Host Secrets & OS               │ │   │ postgres (:5432) / pgdog (:6432)  │ │
+  │ - /etc/ssh/ssh_host_ed25519_key (0600)  │ │   └─────────────────┬─────────────────┘ │
+  │ - /run/agenix/<secret> (root tmpfs)     │ │                     │                     │
+  │ - Firewall: drop all public except      │ │   reads decrypted creds from /run/agenix/ │
+  │   41641/udp (WireGuard) + Caddy 80/443  │ └─────────────────────────────────────────┘
+  │ - SSH: PermitRootLogin=no, rocky user   │
+  └─────────────────────────────────────────┘
+```
+
+## Three network zones
+
+<Cards>
+  <Card title="1. Public Edge">
+    Exposes only TCP 80, TCP 443 (via Caddy), and UDP 41641 (Tailscale WireGuard). Backend services never bind to public interfaces.
+  </Card>
+  <Card title="2. Private Mesh (tailscale0)">
+    Routes all cross-host traffic, deploy-rs activations, SSH sessions, and log streaming over encrypted WireGuard (`100.64.0.0/10`).
+  </Card>
+  <Card title="3. Local Loopback (127.0.0.1)">
+    Keeps calls between services on the same host strictly on loopback with zero encapsulation overhead.
+  </Card>
+</Cards>
+
+Caddy is the only listener on public HTTP/HTTPS ports. It terminates TLS and proxies requests straight to `http://${serviceHost}:${basePort}` without Layer 7 load balancing: replica balancing happens in the kernel. **Learn more:** [Replicas & Load Balancing](/services/replicas-and-load-balancing).
+
+## What `rocky up <env>` actually does
+
+`rocky up` splits target hosts into two groups based on whether they already have a key in `environments/<env>/keys.nix`:
+
+<Tabs items={['Day 0: New Host', 'Day 2+: Existing Host']}>
+  <Tab value="Day 0: New Host">
+    1. **Host key generation:** Generates an Ed25519 host keypair locally in a temporary directory, before any network connection to the target.
+    2. **Key registration & rekey:** Writes the new public key to `environments/<env>/keys.nix` and runs `agenix --rekey` *first*, so every `.age` secret this host needs is already encrypted for it.
+    3. **Rescue connection:** Connects as `root` to the rescue IP (`--target <host>=<ip[:port]>` or an interactive prompt).
+    4. **Disko + nixos-anywhere:** Wipes the disk, partitions it from `hosts/<name>/disko.nix`, injects the host SSH key via `--extra-files`, and installs NixOS, including the already-rekeyed secrets.
+    5. **Mesh verification:** Waits for the host to come up on the Tailscale mesh before considering the host done: this is why a missing `tailscale-authkey.age` secret surfaces as a failure here, not earlier.
+  </Tab>
+  <Tab value="Day 2+: Existing Host">
+    1. **Build closure:** Evaluates the NixOS system configuration for the host.
+    2. **Push over Tailscale:** `deploy-rs` copies only changed store paths over `tailscale0` to `rocky@<env>-<host>`.
+    3. **Atomic switch & rollback:** Activates the new generation. If activation fails or SSH drops (Magic Rollback), `deploy-rs` automatically rolls back.
+  </Tab>
+</Tabs>
+
+<Callout type="info" title="No agents on target servers">
+  Target machines run plain NixOS. Once provisioned, they only run your services, Tailscale, and standard systemd units. There is no Rocky daemon or agent on the box.
+</Callout>
+
+## Go deeper
+
+<Cards>
+  <Card
+    title="Service Discovery"
+    href="/services/service-discovery"
+    description="Full serviceHost resolution rules and build-time failure guarantees."
+  />
+  <Card
+    title="Replicas & Load Balancing"
+    href="/services/replicas-and-load-balancing"
+    description="basePort + i allocation and kernel nftables redirect load balancing."
+  />
+  <Card
+    title="Host Baseline"
+    href="/architecture/host-baseline"
+    description="Every package, service, and setting that lands on a host before any service is assigned."
+  />
+  <Card
+    title="Security Model"
+    href="/architecture/security-model"
+    description="Firewall defaults, SSH hardening, IMDS blocking, and secret scoping."
+  />
+  <Card
+    title="Secrets & SSH Identity"
+    href="/guides/secrets-and-ssh"
+    description="Operator vs. host keys and the Day 0 key injection sequence in detail."
+  />
+  <Card
+    title="Services Deep Dive"
+    href="/services"
+    description="systemd vs. Podman, serviceHost, replicas, and port rules."
+  />
+</Cards>

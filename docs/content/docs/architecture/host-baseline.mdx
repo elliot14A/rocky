@@ -1,0 +1,87 @@
+---
+title: Host Baseline
+description: Everything Rocky installs and configures on every host, before a single service is assigned to it.
+icon: HardDrive
+---
+
+Every `nixosConfiguration` Rocky builds imports the same five base modules, in this order, before your assigned services or host-specific hardware config are added (`lib/default.nix`):
+
+```text
+inputs.agenix.nixosModules.default   (Agenix secrets)
+system/ssh.nix
+system/firewall.nix
+system/tailscale.nix
+system/baseline.nix
+system/containers.nix
+environments/<env>/hosts/<name>/     (disko.nix + hardware.nix, your provider)
+services/<name>.nix                  (one per assigned service)
+```
+
+This page lists what each one actually does. The security-relevant pieces (firewall, SSH lockdown, IMDS blocking, sysctl hardening) are summarized here but covered in full on [Security Model](/architecture/security-model): this page is the complete inventory, not just the hardening.
+
+## SSH & operator access (`system/ssh.nix`)
+
+- `openssh` enabled, `openFirewall = false` (the firewall module decides reachability, not sshd).
+- A single `rocky` Unix user (`isNormalUser`, member of `wheel`), with `authorizedKeys` populated from every entry in the root `keys.nix` (see [Team Access](/guides/team-access) for the shared-identity model this implies).
+- Passwordless `sudo` for `wheel` (`security.sudo.wheelNeedsPassword = false`).
+
+## Firewall & networking (`system/firewall.nix`, `system/tailscale.nix`)
+
+- Default-deny `nftables` firewall: nothing open on public interfaces except `41641/udp` (Tailscale) and, if the host runs `caddy`, `80/tcp`/`443/tcp`.
+- `rocky_imds_block` nftables table drops traffic to the cloud metadata endpoint `169.254.169.254`.
+- Tailscale (`services.tailscale`) enabled on every host, decrypting its auth key from `/run/agenix/tailscale-authkey` if that secret exists, joining with `--ssh` and an optional custom login server.
+- `services.resolved` enabled for DNS, including Tailscale MagicDNS resolution.
+
+Full detail: [Security Model](/architecture/security-model).
+
+## Base packages & tooling (`system/baseline.nix`)
+
+- `environment.systemPackages`: `curl`, `jq`, `rsync`, `dnsutils`.
+- `neovim` installed and set as `$EDITOR` (`defaultEditor = true`): this is what opens when you run `rocky secret edit`, `rocky service edit`, or press `e` in the TUI, unless you override `$EDITOR` yourself.
+- Locale fixed to `en_US.UTF-8`, timezone fixed to `UTC` (not the host's geographic timezone, keep this in mind when reading timestamps in `rocky logs`).
+
+## Resource & storage hygiene (`system/baseline.nix`)
+
+- `zramSwap.enable = true`: compressed, RAM-backed swap by default (see the swap/secrets note on [Security Model](/architecture/security-model)).
+- `boot.tmp.cleanOnBoot = true`: `/tmp` is wiped on every boot.
+- `services.journald.extraConfig`: `SystemMaxUse=500M` caps journal log disk usage.
+- `nix.gc`: automatic, weekly, `--delete-older-than 14d`, old Nix store generations are reclaimed on a schedule, independent of when you run `rocky up`.
+- `nix.settings.auto-optimise-store = true`: deduplicates identical files in the Nix store via hard links.
+
+## Container runtime (`system/containers.nix`)
+
+- Podman enabled with Docker CLI compatibility (`dockerCompat = true`) and per-container DNS.
+- `virtualisation.oci-containers.backend = "podman"`: this is what `rocky service new -k podman` targets.
+- Weekly `autoPrune --all` removes unused images/containers/volumes automatically.
+- A build-time assertion rejects two services on the same host claiming the same port (systemd or Podman, checked together).
+
+## Secrets (`inputs.agenix.nixosModules.default`)
+
+Brings the `age.secrets.*` option used throughout the other base modules and any service module. Decrypted secrets land in root-owned tmpfs at `/run/agenix/<name>`, never written to persistent disk. See [Secrets & SSH Identity](/guides/secrets-and-ssh) for the full lifecycle.
+
+## Disk & hardware (per-host, not shared)
+
+Unlike the five modules above, `disko.nix` and `hardware.nix` come from `environments/<env>/hosts/<name>/` and differ by provider (`--provider` at `rocky host new` time): partition layout, bootloader, kernel modules, and serial console setup. See the provider table on [Environments & Hosts](/guides/environments-and-hosts#providers).
+
+## Fixed once, at scaffold time
+
+`rocky host new` writes `networking.hostName = "<env>-<host>"` and `system.stateVersion = "26.05"` into the generated `hosts/<name>/default.nix`. `stateVersion` is a NixOS compatibility pin, not a running-version indicator: it doesn't change on upgrades, and you shouldn't change it after a host is installed.
+
+<Callout type="info" title="This is the floor, not the ceiling">
+  Everything above applies to *every* host regardless of which services you assign it. Services you add (`services/<name>.nix`) layer their own `systemd.services.*` or `virtualisation.oci-containers.containers.*` on top (see [Services Overview](/services)).
+</Callout>
+
+## Where to next
+
+<Cards>
+  <Card
+    title="Security Model"
+    href="/architecture/security-model"
+    description="Full detail on every hardening measure summarized above."
+  />
+  <Card
+    title="Services Deep Dive"
+    href="/services"
+    description="What gets layered on top of this baseline per service."
+  />
+</Cards>

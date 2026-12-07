@@ -1,0 +1,6 @@
+{
+  "title": "Getting Started",
+  "icon": "Rocket",
+  "root": true,
+  "pages": ["installation", "quickstart", "essentials"]
+}

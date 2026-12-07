@@ -1,0 +1,84 @@
+---
+title: Installation
+description: Build the rocky binary from source and confirm it's on your PATH.
+icon: Download
+---
+
+Rocky is not yet published as a Nix flake package or a binary release, so you build it from source with Cargo. This takes about a minute and gives you the exact `rocky` and `rocky-box` binaries used throughout these docs.
+
+## Prerequisites
+
+- **Nix** with flakes enabled
+- **Git**
+
+Everything else (Rust toolchain, `deploy-rs`, `agenix`, `age`, `nixos-anywhere`, `nixfmt`, QEMU) is provided by the project's Nix dev shell, so you don't need a system-wide Rust install.
+
+## Build from source
+
+<Steps>
+<Step>
+### Clone the repository
+
+```bash
+git clone https://github.com/elliot14A/rocky.git
+cd rocky
+```
+
+</Step>
+<Step>
+### Enter the dev shell
+
+```bash
+nix develop
+```
+
+This drops you into a shell with `cargo`, `rustc`, `deploy-rs`, `agenix`, `age`, `nixos-anywhere`, `nixfmt`, and `qemu` already on `PATH`.
+
+</Step>
+<Step>
+### Build and install the binary
+
+```bash
+cargo install --path . --locked
+```
+
+This installs `rocky` to `~/.cargo/bin`. Make sure that directory is on your `PATH`.
+
+<Callout type="info">
+  If you only want to test it without installing, use `cargo run -- <args>` from the repository root instead.
+</Callout>
+
+</Step>
+<Step>
+### Confirm it works
+
+```bash
+rocky --version
+rocky --help
+```
+
+</Step>
+</Steps>
+
+<Callout type="warn" title="No nix run or nix profile install yet">
+  The repository's `flake.nix` currently exposes only a `devShells.default` output. There is no `packages` or `apps` output, so `nix run github:elliot14A/rocky` will not work. Building with `cargo install --path .` inside the dev shell (above) is the only supported install path today.
+</Callout>
+
+## Optional: the local test VM tool
+
+The `rocky-box` binary boots disposable local QEMU VMs so you can run through [Quickstart](/getting-started/quickstart) and [Local VM Testing](/guides/local-vm-testing) without any cloud account. It's built from the same repository:
+
+```bash
+cargo install --path tools/box --locked
+rocky-box --help
+```
+
+## Where to next
+
+<Cards>
+  <Card
+    title="Quickstart"
+    href="/getting-started/quickstart"
+    description="Create your first fleet and deploy it to a local test VM in a few minutes."
+  />
+</Cards>

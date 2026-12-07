@@ -1,0 +1,64 @@
+---
+title: Local VM Testing
+description: Test Rocky disk partitioning, NixOS installation, and deployments locally in QEMU/KVM virtual machines.
+icon: Monitor
+---
+
+This is the safe way to practice everything from the previous three guides (environments, services, and secrets) before touching a real server. You can test the full `rocky up` bootstrap flow locally on Linux with zero cloud cost using `rocky-box` (in `tools/box` in the Rocky repository, installed as the `rocky-box` binary, see [Installation](/getting-started/installation)).
+
+## Run local rescue VMs
+
+<Steps>
+<Step>
+### Start test boxes
+
+`rocky-box` boots lightweight QEMU VMs running an ephemeral Alpine rescue image with SSH port forwarding. Give each box the same name as the host it stands in for, declared in `fleet.nix`:
+
+```bash
+rocky-box start 001 --port 2221
+rocky-box start 002 --port 2222
+```
+
+First run boots straight into the Alpine rescue environment automatically (no disk exists yet). Pass `--rescue` to force rescue mode again on a box that already has an installed disk, useful for testing a from-scratch reinstall.
+
+</Step>
+<Step>
+### Bootstrap with `rocky up`
+
+Point `rocky up` at the forwarded local SSH ports:
+
+```bash
+rocky up dev --target 001=127.0.0.1:2221,002=127.0.0.1:2222
+```
+
+<Callout type="warn" title="Don't forget the Tailscale auth key secret">
+  Make sure `tailscale-authkey.age` already exists before running `rocky up` (see [Quickstart](/getting-started/quickstart#create-the-tailscale-auth-key-secret)), or the mesh-connectivity check at the end will fail.
+</Callout>
+
+Rocky generates host keys, partitions the virtual `/dev/vda` disks with Disko, installs NixOS via `nixos-anywhere`, and reboots the VMs.
+
+</Step>
+<Step>
+### Inspect or clean up
+
+```bash
+# List running boxes and ports
+rocky-box list
+
+# Stop one box, or remove virtual disks and state for all of them
+rocky-box stop 001
+rocky-box clean --all
+```
+
+</Step>
+</Steps>
+
+## Where to next
+
+<Cards>
+  <Card
+    title="VPS Deployment Troubleshooting"
+    href="/guides/troubleshooting"
+    description="Gotchas to expect the first time you point rocky up at a real cloud VPS instead of a local VM."
+  />
+</Cards>

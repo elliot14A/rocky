@@ -1,0 +1,87 @@
+---
+title: Team Access
+description: Add or revoke a teammate's SSH access across your whole fleet, and why rekeying is required.
+icon: Users
+---
+
+Rocky has one identity model for humans: the root `keys.nix` file. There is no per-person server account, no RBAC roles, and no separate "admin" tier: just a list of SSH public keys.
+
+<Callout type="info">
+  Setting up your own *first* key on a brand new fleet? That's a step in [Quickstart](/getting-started/quickstart#add-your-ssh-key-as-an-operator), not here. This page is specifically about adding someone *else*. Adding a machine instead of a person? See [Adding a Host](/guides/add-a-host): it uses the same `keys.nix` + rekey pattern, but `rocky up` runs the rekey for you automatically.
+</Callout>
+
+<Callout type="warn" title="Everyone shares one Linux user">
+  Every key in `keys.nix` logs in as the **same shared `rocky` Linux user** via `sudo`. Rocky does not create one Unix account per person: identity is the SSH key, not a server account. If you need to know who ran a command, that comes from your shell/audit history or SSH `known_hosts` logging, not from separate OS users.
+</Callout>
+
+## Add a teammate
+
+<Steps>
+<Step>
+### Add their public key to `keys.nix`
+
+```nix title="keys.nix"
+{
+  alice = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5... alice@laptop";
+}
+```
+
+Commit this change: `keys.nix` holds only public keys, so it's safe to commit and review in a pull request like any other code change.
+
+</Step>
+<Step>
+### Rekey every environment
+
+```bash
+rocky secret rekey --env prod
+rocky secret rekey --env staging
+```
+
+</Step>
+</Steps>
+
+### Why rekeying is a separate, required step
+
+Adding a key to `keys.nix` does **not** retroactively grant access to existing secrets. Here's why: `secrets.nix` computes each secret's recipient list (`recipientsFor [...]`) from `operators` at **Nix evaluation time**, but the `.age` ciphertext on disk was already encrypted for the *old* recipient list. `rocky secret rekey` is what actually re-encrypts every `.age` file for the current recipient set. Until you run it, Alice's new key exists in `keys.nix` but can't decrypt anything yet.
+
+## Revoke a teammate
+
+<Steps>
+<Step>
+### Remove their entry from `keys.nix`
+
+Delete the line, commit, and push.
+
+</Step>
+<Step>
+### Rekey every environment
+
+```bash
+rocky secret rekey --env prod
+rocky secret rekey --env staging
+```
+
+The removed key immediately loses the ability to decrypt any secret rekeyed this way, because it's no longer in the recipient list used to re-encrypt the ciphertext.
+
+</Step>
+<Step>
+### Rotate anything they could have read in plaintext
+
+Rekeying stops *future* decryption. It does not change the value of secrets they already saw in plaintext (database passwords, API keys, etc.). Rotate those values too if the departure is adversarial.
+
+</Step>
+</Steps>
+
+<Callout type="info" title="SSH access revokes immediately">
+  Unlike secret decryption, SSH login access is enforced by `authorizedKeys` on each host (`system/ssh.nix`), which is rebuilt from `keys.nix` on the next `rocky up <env>` for that host. Secret decryption rights change the moment you rekey; SSH login rights change the moment you redeploy.
+</Callout>
+
+## Where to next
+
+<Cards>
+  <Card
+    title="Local VM Testing"
+    href="/guides/local-vm-testing"
+    description="Practice everything so far on a free local test VM before touching a real server."
+  />
+</Cards>

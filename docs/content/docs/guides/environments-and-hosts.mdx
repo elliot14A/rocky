@@ -1,0 +1,147 @@
+---
+title: Environments & Hosts
+description: Organize environments, declare hosts in fleet.nix, and manage the server lifecycle from blank VM to production updates.
+icon: Server
+---
+
+An **environment** (such as `prod` or `staging`) is an isolated fleet directory under `environments/<env>/`. All environments share service definitions from `services/*.nix`, while each environment keeps its own hosts, variables, public keys, and encrypted secrets.
+
+## Repository layout
+
+| Path | What lives here | Safe to commit? |
+|---|---|---|
+| `flake.nix` | Nix inputs (`nixpkgs`, `deploy-rs`, `disko`, `agenix`) | Yes |
+| `keys.nix` | Operator SSH public keys for the whole fleet | Yes (public keys only) |
+| `services/*.nix` | Shared NixOS service modules, used by every environment | Yes |
+| `environments/<env>/` | One isolated fleet per environment (see below) | Yes (ciphertext secrets only) |
+
+## Files inside an environment
+
+| File | Purpose |
+|---|---|
+| `fleet.nix` | Domain settings, host list, providers, and service assignments |
+| `env.nix` | Non-secret environment variables per service |
+| `keys.nix` | Host SSH public keys recorded during bootstrap |
+| `hosts/<name>/` | Disko partition layout and host-specific Nix overrides |
+| `secrets/` | Agenix `.age` files and `secrets.nix` access rules |
+
+## Declaring hosts in `fleet.nix`
+
+Each host lists its provider and the services it runs. Services can be simple names or attribute sets with `replicas` and `basePort`:
+
+```nix title="environments/prod/fleet.nix"
+{
+  settings = {
+    domain = "example.com";
+    acmeEmail = "ops@example.com";
+  };
+
+  hosts = {
+    edge = {
+      provider = "hetzner";
+      services = [ "caddy" ];
+    };
+    app = {
+      provider = "hetzner";
+      services = {
+        api = {
+          replicas = 2;
+          basePort = 8000;
+        };
+      };
+    };
+    db = {
+      provider = "hetzner";
+      services = [ "postgres" ];
+    };
+  };
+}
+```
+
+## Server lifecycle
+
+<Steps>
+<Step>
+### Declared
+
+Run `rocky host new <name> --env <env>` to scaffold `hosts/<name>/` and register the host in `fleet.nix`. At this stage, `environments/<env>/keys.nix` has no entry for the host.
+
+</Step>
+<Step>
+### Keyed and rekeyed
+
+Running `rocky up <env>` detects the missing key and, *before touching the server at all*, generates an Ed25519 host keypair locally, writes the public half to `environments/<env>/keys.nix`, and runs `agenix --rekey`.
+
+<Callout type="warn" title="Rekeying must happen before installation">
+  The `.age` secrets the host will decrypt at boot must already be encrypted for its key by the time the next step installs NixOS, otherwise first-boot secret decryption will fail.
+</Callout>
+
+</Step>
+<Step>
+### Bootstrapped
+
+Rocky asks for the rescue IP (or reads `--target`), formats the disk with Disko, and installs NixOS via `nixos-anywhere`, injecting the same host key generated above so the just-rekeyed secrets decrypt correctly on first boot.
+
+</Step>
+<Step>
+### Active and updated
+
+The server boots into NixOS and joins your Tailscale mesh. Later `rocky up <env>` runs push closure updates over Tailscale via `deploy-rs` and roll back automatically if activation fails.
+
+</Step>
+</Steps>
+
+## Providers
+
+Pass `--provider <name>` to `rocky host new`, or omit it to use the flake's `defaultProvider` (`"default"` in the base template). Each provider is a single `hardware.nix` module configuring boot, disk, and virtualization settings for that platform:
+
+| Provider | Use for |
+|---|---|
+| `default` | Generic QEMU/KVM virtual machines (the right choice for `rocky-box` local testing). |
+| `hetzner` | Hetzner Cloud VPS (GRUB EFI boot, serial console, virtio drivers). |
+| `oracle` | Oracle Cloud Free Tier, including Ampere A1 (`aarch64`). |
+| `gvm` | Generic/GVM-managed virtual machines. |
+
+<Callout type="warn" title="Cross-architecture and disk-device gotchas">
+  Two things to check *before* you deploy, not after: if the VPS is `aarch64` (e.g. Hetzner `CAX`, Oracle Ampere A1), set `system = "aarch64-linux";` on that host (it defaults to `x86_64-linux` otherwise), and building it from an `x86_64` workstation needs `binfmt` emulation or a remote builder. Separately, confirm the real block device with `lsblk` in rescue mode; `disko.nix`/`hardware.nix` defaults don't always match every provider. Details and fixes: [VPS Deployment Troubleshooting](/guides/troubleshooting).
+</Callout>
+
+## Exposing public ports
+
+Hosts are private by default: the only ports opened on the public interface are `41641/udp` (Tailscale) and, if the host runs `caddy`, `80/tcp` and `443/tcp`. If you add a service that opens any other TCP port on the public interface without running an ingress service, Nix evaluation fails with an assertion error. To deliberately expose a port (for example, a non-HTTP TCP service with no Caddy in front of it), set `allowPublicPorts = true` on that host in `fleet.nix`:
+
+```nix title="environments/prod/fleet.nix"
+hosts."001" = {
+  provider = "hetzner";
+  allowPublicPorts = true;
+  services = [ "my-tcp-service" ];
+};
+```
+
+## Deploying to a real server
+
+The only things that change going from a local `rocky-box` VM to a real VPS are the provider and the target IP: everything else (`fleet.nix`, services, secrets) stays the same:
+
+1. Pick a provider that matches your VPS (`--provider hetzner`, for example) when running `rocky host new`.
+2. Boot the server into rescue/recovery mode from your provider's dashboard and note its public IP.
+3. Set `settings.domain` and `settings.acmeEmail` in `fleet.nix` if you're running `caddy` so it can issue a real TLS certificate.
+4. Run `rocky up <env> --target <host>=<rescue-ip>:<port>`: the rest of the flow (Disko wipe, `nixos-anywhere` install, host key injection, rekey, mesh join verification) is identical to the local walkthrough in [Quickstart](/getting-started/quickstart).
+
+<Callout type="info">
+  First time deploying to a real VPS? See [VPS Deployment Troubleshooting](/guides/troubleshooting) for gotchas around kexec/Secure Boot on rescue images, `aarch64` vs. `x86_64` builds, disk device names, and identity keys.
+</Callout>
+
+## Where to next
+
+<Cards>
+  <Card
+    title="Adding a Host to an Existing Fleet"
+    href="/guides/add-a-host"
+    description="The concrete worked flow for scaling a fleet that's already running, plus the SSH key table everyone asks about."
+  />
+  <Card
+    title="Services Deep Dive"
+    href="/services"
+    description="Write systemd units or Podman containers and connect them with serviceHost."
+  />
+</Cards>

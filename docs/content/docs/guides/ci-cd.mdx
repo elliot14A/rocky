@@ -1,0 +1,118 @@
+---
+title: Running Rocky in CI/CD
+description: Validate fleet configs on pull requests and automate deployments with GitHub Actions over Tailscale.
+icon: GitBranch
+---
+
+You can run `rocky` in CI/CD to validate Nix configurations on pull requests and deploy changes automatically when merging to `main`.
+
+<Callout type="warn" title="There is no published rocky package yet">
+  Rocky isn't published as a Nix flake `app`/`package` or a binary release (see [Installation](/getting-started/installation)), so CI has to build the `rocky` binary from source with Cargo on every run: it does **not** come from your fleet's own `flake.nix`. Cache `~/.cargo` / the Rust target directory (for example with `Swatinem/rust-cache@v2`) to keep this fast.
+</Callout>
+
+## Pull request checks (`rocky check`)
+
+On pull requests, run `rocky check` to verify that every host in your flake evaluates cleanly without touching any servers.
+
+If your repository does not commit all `.age` secret files (or during early setup), pass `--mock-secrets` so Rocky generates temporary placeholder files for evaluation:
+
+```yaml title=".github/workflows/check.yml"
+name: Check Fleet
+on:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install rocky
+        run: cargo install --git https://github.com/elliot14A/rocky --locked
+
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+
+      - name: Check Rocky fleet
+        run: rocky check --mock-secrets
+```
+
+## Automated deployments (`rocky up`)
+
+To deploy automatically on push to `main`:
+
+<Steps>
+<Step>
+### Add an operator SSH key for CI
+
+Generate a dedicated Ed25519 keypair for CI and add its **public key** to `keys.nix` at the root of your fleet repository so deployed hosts accept it over SSH. Store the private key as a GitHub Actions secret (`ROCKY_SSH_KEY`).
+
+<Callout type="warn" title="Keep CI keys scoped">
+  Today, keys in `keys.nix` are authorized for SSH deployment (`rocky` user) and listed as Agenix recipients. Treat `ROCKY_SSH_KEY` as a privileged secret in your CI provider.
+</Callout>
+
+</Step>
+<Step>
+### Create a Tailscale OAuth client
+
+In your Tailscale admin console, create an OAuth client with `devices:write` scope and tag (for example `tag:ci`), and store `TS_OAUTH_CLIENT_ID` and `TS_OAUTH_SECRET` as GitHub Actions secrets.
+
+</Step>
+<Step>
+### Add the deploy workflow
+
+Use `--non-interactive --yes` so `rocky up` never blocks on prompts. `rocky up` shells out to `deploy-rs` and `agenix`, so run it inside `nix develop`, since your fleet's own `flake.nix` already provides both:
+
+```yaml title=".github/workflows/deploy.yml"
+name: Deploy Fleet
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install rocky
+        run: cargo install --git https://github.com/elliot14A/rocky --locked
+
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+
+      - name: Connect to Tailscale Mesh
+        uses: tailscale/github-action@v2
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Deploy Fleet via Rocky
+        run: |
+          install -m 600 <(printf '%s\n' "${{ secrets.ROCKY_SSH_KEY }}") /tmp/rocky_ci_key
+          nix develop -c rocky up prod --non-interactive --yes --identity /tmp/rocky_ci_key
+          rm -f /tmp/rocky_ci_key
+```
+
+</Step>
+</Steps>
+
+## Where to next
+
+<Cards>
+  <Card
+    title="TUI"
+    href="/guides/tui"
+    description="An interactive alternative to the CLI for day-to-day fleet operations."
+  />
+</Cards>
+
+## Handling new vs. existing hosts in CI
+
+- **Existing hosts** (already in `environments/<env>/keys.nix`): `rocky up <env> --non-interactive --yes` deploys directly over Tailscale with no `--target` flags needed.
+- **New hosts** (not yet in `keys.nix`): `rocky up` in `--non-interactive` mode requires `--target <host>=<ip[:port]>` for any pending host, so bootstrap new machines from your workstation first or pass `--target` explicitly.
