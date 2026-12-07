@@ -3,17 +3,61 @@
 [![CI](https://github.com/elliot14A/rocky/actions/workflows/ci.yml/badge.svg)](https://github.com/elliot14A/rocky/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Declarative NixOS fleet deployment tool written in Rust.
+Opinionated NixOS fleet deployment tool written in Rust.
 
-`rocky` bootstraps blank VPS or bare-metal servers with Disko and `nixos-anywhere`, connects them over a private Tailscale mesh, scopes `agenix` secrets per host, and deploys updates atomically with `deploy-rs` — with no cluster daemons or control-plane servers.
+`rocky` doesn't invent a new orchestrator or runtime control plane. It ties together proven NixOS primitives — **Disko**, **`nixos-anywhere`**, **`agenix`**, **Tailscale**, **`nftables`**, and **`deploy-rs`** — behind one declarative `fleet.nix` and a Rust CLI/TUI.
 
-## Highlights
+## How it works
 
-- **Zero control plane:** Compile-time service discovery resolves co-located services to `127.0.0.1` and cross-host traffic to Tailscale IPs.
-- **Kernel L4 load balancing:** Service replicas are balanced directly in `nftables` DNAT on the destination host.
-- **One-command bootstrap:** Generates host Ed25519 keys, wipes disks via Disko, installs NixOS via `nixos-anywhere`, and rekeys `agenix` secrets.
-- **Scoped secrets:** Each host only decrypts secrets required by the services assigned to it.
-- **Atomic deploys & TUI:** Interactive TUI (`rocky`) or CLI (`rocky up <env>`) with `deploy-rs` automatic rollback on activation failure.
+```text
+  environments/<env>/fleet.nix  +  services/*.nix
+                        │
+          Nix build-time evaluation
+   ┌────────────────────┼────────────────────┐
+   ▼                    ▼                    ▼
+Placement & DNS    nftables DNAT       agenix scoping
+co-located: 127.0.0.1  L4 load balancing   each host only gets
+remote: Tailscale IP   across replicas     keys for its services
+   └────────────────────┼────────────────────┘
+                        ▼
+                 rocky up <env>
+   1. Generate host Ed25519 keys locally & wipe/install via nixos-anywhere + Disko
+   2. Record host public keys in keys.nix & rekey agenix secrets
+   3. Join private Tailscale mesh (public firewall drops everything except 80/443 on edge)
+   4. Push NixOS closures via deploy-rs (auto-rolls back if activation fails)
+```
+
+You declare what runs where in `environments/<env>/fleet.nix`:
+
+```nix
+{
+  hosts = {
+    "db" = {
+      services = [ "postgres" "pgdog" ];
+    };
+    "app" = {
+      services = {
+        "postgrest" = { replicas = 3; basePort = 3000; };
+        "gotrue"    = { replicas = 2; basePort = 9999; };
+      };
+    };
+    "edge" = {
+      services = [ "caddy" ];
+    };
+  };
+}
+```
+
+From that single file:
+- **`caddy` on `edge`** routes to `app` over Tailscale without hardcoded IPs.
+- **`postgrest` (`replicas = 3`)** is load-balanced directly in the Linux kernel via `nftables` DNAT on `app`, with zero Layer 7 proxy hop.
+- **`edge` never receives `db` secrets** — `agenix` recipients are derived from which hosts actually run each service.
+- **Workloads** can be native NixOS `systemd` units or rootless/sandboxed Podman containers.
+
+## Why this stack
+
+- **Compared to `deploy-rs` or `colmena` alone:** Those deploy NixOS configs you wire manually. `rocky` owns the opinionated glue around them — bare-metal/VPS bootstrap, host key pinning, Tailscale mesh setup, scoped `agenix` rekeying, build-time service discovery, and kernel replica balancing.
+- **Compared to Kubernetes or Nomad:** No cluster daemons, no `etcd`/Raft quorum, no CNI overlay. Everything resolves at Nix build time into plain `systemd`, `podman`, WireGuard, and `nftables`.
 
 ## Install
 
