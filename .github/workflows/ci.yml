@@ -5,11 +5,15 @@ on:
     branches: [main]
     paths-ignore:
       - "**.md"
+      - "docs/**"
+      - ".github/workflows/docs.yml"
       - ".github/ISSUE_TEMPLATE/**"
       - "LICENSE"
   pull_request:
     paths-ignore:
       - "**.md"
+      - "docs/**"
+      - ".github/workflows/docs.yml"
       - ".github/ISSUE_TEMPLATE/**"
       - "LICENSE"
 
